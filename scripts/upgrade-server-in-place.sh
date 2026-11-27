@@ -17,6 +17,10 @@ fi
 
 backup_dir="$HOME/fleetview-server-backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -m700 "$backup_dir"
+# sudo only needs to cover `docker compose exec`; backup_dir is owned by
+# the invoking (non-root) user who just created it above, so the redirect
+# correctly runs unprivileged.
+# shellcheck disable=SC2024
 sudo docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$backup_dir/database.sql"
 test -s "$backup_dir/database.sql"
 echo "Database backed up to $backup_dir/database.sql"

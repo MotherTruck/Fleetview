@@ -6,7 +6,7 @@
 set -uo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$project_root"
+cd "$project_root" || exit 1
 
 # Reads the server service's published port from docker-compose.yml --
 # not a Compose variable, so .env can't override it. Either "8080:8080"

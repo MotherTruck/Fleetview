@@ -39,6 +39,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Lint and syntax-check every shipped shell script
+        # Catches real bugs before they ever reach a user, the way this
+        # project has actually lost time to them: a bash-only construct in
+        # a script shebanged for a shell that doesn't exist on the target
+        # platform (uninstall-agent-opnsense.sh used bash syntax, but
+        # OPNsense's base system ships no bash at all -- found live, not
+        # here, because nothing checked it), a stray unquoted variable,
+        # an unchecked cd that silently leaves a script running from the
+        # wrong directory. shellcheck reads each file's own shebang to
+        # pick sh vs. bash rules; -n re-parses it with that same
+        # interpreter as a plain "does this even parse" smoke test,
+        # independent of shellcheck's own parser. ubuntu-latest ships
+        # shellcheck preinstalled -- nothing to install here.
+        run: |
+          shellcheck scripts/*.sh
+          for f in scripts/*.sh; do
+            case "$(head -1 "$f")" in
+              *bash*) bash -n "$f" ;;
+              *) sh -n "$f" ;;
+            esac
+          done
+
       - name: Start Postgres and create the fleetview role
         # server-rs's integration tests shell out to `sudo -u postgres
         # psql` directly (see server-rs/tests/common/mod.rs) rather than
