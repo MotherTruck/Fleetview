@@ -27,7 +27,7 @@ import (
 // version is overridable at build time via -ldflags "-X main.version=...",
 // which the server's Docker image build uses so published agent binaries
 // self-report the exact version they were built as.
-var version = "0.33.0"
+var version = "0.34.0"
 
 const serviceName = "fleetview-agent"
 
@@ -399,6 +399,42 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			result.Output = fmt.Sprintf("Removed %d unused volume(s), reclaimed %d bytes: %s", len(deleted), reclaimed, strings.Join(deleted, ", "))
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-volume-prune scan failed: %v", scanErr)
+			}
+		}
+	case "DOCKER_NETWORK_REMOVE":
+		if !dockerInventoryEnabled {
+			err = fmt.Errorf("Docker inventory and management are disabled for this device")
+			break
+		}
+		confirmed, _ := job.Options["confirmed"].(bool)
+		name, _ := job.Options["name"].(string)
+		if !confirmed {
+			err = fmt.Errorf("Docker network removal requires confirmation")
+			break
+		}
+		err = containers.RemoveNetwork(ctx, name)
+		if err == nil {
+			result.Output = fmt.Sprintf("Removed Docker network %s", name)
+			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
+				logger.Printf("post-network-remove scan failed: %v", scanErr)
+			}
+		}
+	case "DOCKER_NETWORK_PRUNE":
+		if !dockerInventoryEnabled {
+			err = fmt.Errorf("Docker inventory and management are disabled for this device")
+			break
+		}
+		confirmed, _ := job.Options["confirmed"].(bool)
+		if !confirmed {
+			err = fmt.Errorf("Docker network prune requires confirmation")
+			break
+		}
+		var deleted []string
+		deleted, err = containers.PruneNetworks(ctx)
+		if err == nil {
+			result.Output = fmt.Sprintf("Removed %d unused network(s): %s", len(deleted), strings.Join(deleted, ", "))
+			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
+				logger.Printf("post-network-prune scan failed: %v", scanErr)
 			}
 		}
 	case "SCAN_VULNERABILITIES":

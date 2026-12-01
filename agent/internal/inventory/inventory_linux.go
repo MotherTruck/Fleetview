@@ -55,10 +55,15 @@ func Collect(dockerInventoryEnabled bool) (System, error) {
 		_, dockerVolumes, _ := containers.CollectVolumes(volumeCtx)
 		volumeCancel()
 		details["docker_volumes"] = dockerVolumes
+		networkCtx, networkCancel := context.WithTimeout(context.Background(), 6*time.Second)
+		_, dockerNetworks, _ := containers.CollectNetworks(networkCtx)
+		networkCancel()
+		details["docker_networks"] = dockerNetworks
 	} else {
 		details["docker_available"] = false
 		details["docker_containers"] = []containers.Container{}
 		details["docker_volumes"] = []containers.Volume{}
+		details["docker_networks"] = []containers.Network{}
 	}
 	return System{
 		Hostname:     hostname,

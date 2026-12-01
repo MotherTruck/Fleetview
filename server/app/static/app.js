@@ -1387,6 +1387,33 @@ function renderDockerFleetVolumesTable() {
   pruneButton.textContent = unusedCount > 0 ? `Prune all unused (${unusedCount})` : "Prune all unused";
 }
 
+function renderDockerFleetNetworksTable() {
+  const table = $("#dockerFleetNetworkTable");
+  if (!table) return;
+  const rows = [];
+  let unusedCount = 0;
+  for (const device of state.devices) {
+    const inventory = device.inventory || {};
+    if (!inventory.docker_available) continue;
+    const networks = Array.isArray(inventory.docker_networks) ? inventory.docker_networks : [];
+    const versionParts = String(device.agent_version || "").split(".").map(Number);
+    const agentReady = versionParts[0] > 0 || versionParts[0] === 0 && versionParts[1] >= 34;
+    const canManage = state.user?.role !== "viewer" && agentReady && device.agent_settings?.docker_inventory_enabled !== false;
+    for (const network of networks) {
+      if (!network.in_use) unusedCount += 1;
+      const controls = canManage && !network.in_use
+        ? `<button type="button" class="danger" data-network-remove="${escapeHtml(network.name)}" data-device-id="${escapeHtml(device.id)}">Remove</button>`
+        : "—";
+      const containerList = network.containers?.length ? network.containers.join(", ") : "—";
+      rows.push(`<tr><td>${escapeHtml(device.display_name || device.hostname)}</td><td class="package-name">${escapeHtml(network.name)}</td><td>${escapeHtml(network.driver || "Unknown")}</td><td>${escapeHtml(network.subnet || "—")}</td><td class="truncate" title="${escapeHtml(containerList)}">${escapeHtml(containerList)}</td><td><span class="pill ${network.in_use ? "succeeded" : "severity-medium"}">${network.in_use ? "In use" : "Unused"}</span></td><td>${controls}</td></tr>`);
+    }
+  }
+  table.innerHTML = rows.length ? rows.join("") : '<tr><td colspan="7" class="empty">No networks reported yet.</td></tr>';
+  const pruneButton = $("#pruneAllNetworksButton");
+  pruneButton.disabled = unusedCount === 0;
+  pruneButton.textContent = unusedCount > 0 ? `Prune all unused (${unusedCount})` : "Prune all unused";
+}
+
 function renderPatching() {
   const totals = state.devices.reduce((result, device) => {
     const severities = device.vulnerability_severity_counts || {};
@@ -2163,6 +2190,7 @@ function render() {
   renderPatching();
   renderDockerFleetTable();
   renderDockerFleetVolumesTable();
+  renderDockerFleetNetworksTable();
   renderInventory();
   renderDeploy();
   renderReports();
@@ -2688,6 +2716,27 @@ function renderDockerVolumes(device) {
     </tr>`).join("") : `<tr><td colspan="6" class="empty">${agentReady ? "No Docker volumes were returned." : "Upgrade this device's agent to 0.31.0+ to see volumes."}</td></tr>`;
 }
 
+function renderDockerNetworks(device) {
+  const inventory = device.inventory || {};
+  const networks = Array.isArray(inventory.docker_networks) ? inventory.docker_networks : [];
+  const versionParts = String(device.agent_version || "").split(".").map(Number);
+  const agentReady = versionParts[0] > 0 || (versionParts[0] === 0 && versionParts[1] >= 34);
+  const canManage = state.user?.role !== "viewer" && agentReady && device.agent_settings?.docker_inventory_enabled !== false;
+  const unusedCount = networks.filter((n) => !n.in_use).length;
+  $("#pruneNetworksButton").hidden = !canManage;
+  $("#pruneNetworksButton").disabled = unusedCount === 0;
+  $("#pruneNetworksButton").textContent = unusedCount > 0 ? `Prune unused networks (${unusedCount})` : "Prune unused networks";
+  $("#dockerNetworkRows").innerHTML = networks.length ? networks.map((network) => `
+    <tr>
+      <td class="package-name">${escapeHtml(network.name)}</td>
+      <td>${escapeHtml(network.driver || "Unknown")}</td>
+      <td>${escapeHtml(network.subnet || "—")}</td>
+      <td class="truncate" title="${escapeHtml((network.containers || []).join(", "))}">${network.containers?.length ? escapeHtml(network.containers.join(", ")) : "—"}</td>
+      <td><span class="pill ${network.in_use ? "succeeded" : "severity-medium"}">${network.in_use ? "In use" : "Unused"}</span></td>
+      <td>${canManage && !network.in_use ? `<button type="button" class="danger" data-network-remove="${escapeHtml(network.name)}">Remove</button>` : "—"}</td>
+    </tr>`).join("") : `<tr><td colspan="6" class="empty">${agentReady ? "No Docker networks were returned." : "Upgrade this device's agent to 0.34.0+ to see networks."}</td></tr>`;
+}
+
 function renderDeviceDetails() {
   const device = state.detailDevice;
   if (!device) return;
@@ -2753,7 +2802,8 @@ function renderDeviceDetails() {
   $("#patchControls").hidden = state.detailTab !== "patches";
   $("#dockerComposeCreator").hidden = state.detailTab !== "docker" || state.user?.role === "viewer";
   $("#dockerVolumesPanel").hidden = state.detailTab !== "docker";
-  if (state.detailTab === "docker") renderDockerVolumes(device);
+  $("#dockerNetworksPanel").hidden = state.detailTab !== "docker";
+  if (state.detailTab === "docker") { renderDockerVolumes(device); renderDockerNetworks(device); }
   $("#detailFootnote").textContent = "";
   if (overview) {
     renderOverview(device);
@@ -3240,6 +3290,79 @@ $("#pruneVolumesButton").addEventListener("click", async () => {
       method: "POST", body: JSON.stringify({ type: "DOCKER_VOLUME_PRUNE", options: { confirmed: true } }),
     });
     showNotice(`Volume prune queued for ${device.hostname}. Check Jobs for the result.`);
+  } catch (error) { button.disabled = false; showNotice(error.message, true); }
+});
+$("#dockerFleetNetworkTable").addEventListener("click", async event => {
+  const button = event.target.closest("[data-network-remove]");
+  if (!button) return;
+  const device = state.devices.find(item => item.id === button.dataset.deviceId);
+  if (!device || state.user?.role === "viewer") return;
+  const name = button.dataset.networkRemove;
+  if (!confirm(`Permanently delete the Docker network "${name}" on ${device.display_name || device.hostname}?\n\nThis cannot be undone.`)) return;
+  button.disabled = true;
+  try {
+    await api(`/api/v1/admin/devices/${device.id}/jobs`, {
+      method: "POST", body: JSON.stringify({ type: "DOCKER_NETWORK_REMOVE", options: { name, confirmed: true } }),
+    });
+    showNotice(`Network removal queued for ${name}. Check Jobs for the result.`);
+  } catch (error) { button.disabled = false; showNotice(error.message, true); }
+});
+$("#pruneAllNetworksButton").addEventListener("click", async () => {
+  if (state.user?.role === "viewer") return;
+  const targets = state.devices.filter((device) => {
+    const inventory = device.inventory || {};
+    if (!inventory.docker_available) return false;
+    const networks = Array.isArray(inventory.docker_networks) ? inventory.docker_networks : [];
+    return networks.some((n) => !n.in_use);
+  });
+  if (!targets.length) return;
+  const names = targets.map((d) => d.display_name || d.hostname).join(", ");
+  if (!confirm(`Permanently delete every unused Docker network on ${targets.length} device${targets.length === 1 ? "" : "s"}?\n\n${names}\n\nThis cannot be undone.`)) return;
+  const button = $("#pruneAllNetworksButton");
+  button.disabled = true;
+  const results = await Promise.allSettled(targets.map((device) =>
+    api(`/api/v1/admin/devices/${device.id}/jobs`, {
+      method: "POST", body: JSON.stringify({ type: "DOCKER_NETWORK_PRUNE", options: { confirmed: true } }),
+    })
+  ));
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length) {
+    showNotice(`Network prune queued for ${targets.length - failed.length} of ${targets.length} devices. ${failed.length} failed to queue.`, true);
+  } else {
+    showNotice(`Network prune queued for ${targets.length} device${targets.length === 1 ? "" : "s"}. Check Jobs for the result.`);
+  }
+  button.disabled = false;
+  await refresh();
+});
+$("#dockerNetworkRows").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-network-remove]");
+  if (!button) return;
+  const device = state.detailDevice;
+  if (!device || state.user?.role === "viewer") return;
+  const name = button.dataset.networkRemove;
+  if (!confirm(`Permanently delete the Docker network "${name}" on ${device.hostname}?\n\nThis cannot be undone.`)) return;
+  button.disabled = true;
+  try {
+    await api(`/api/v1/admin/devices/${device.id}/jobs`, {
+      method: "POST", body: JSON.stringify({ type: "DOCKER_NETWORK_REMOVE", options: { name, confirmed: true } }),
+    });
+    showNotice(`Network removal queued for ${name}. Check Jobs for the result.`);
+  } catch (error) { button.disabled = false; showNotice(error.message, true); }
+});
+$("#pruneNetworksButton").addEventListener("click", async () => {
+  const device = state.detailDevice;
+  if (!device) return;
+  const networks = Array.isArray(device.inventory?.docker_networks) ? device.inventory.docker_networks : [];
+  const unused = networks.filter((n) => !n.in_use);
+  if (!unused.length) return;
+  if (!confirm(`Permanently delete ${unused.length} unused Docker network${unused.length === 1 ? "" : "s"} on ${device.hostname}?\n\n${unused.map((n) => n.name).join(", ")}\n\nThis cannot be undone.`)) return;
+  const button = $("#pruneNetworksButton");
+  button.disabled = true;
+  try {
+    await api(`/api/v1/admin/devices/${device.id}/jobs`, {
+      method: "POST", body: JSON.stringify({ type: "DOCKER_NETWORK_PRUNE", options: { confirmed: true } }),
+    });
+    showNotice(`Network prune queued for ${device.hostname}. Check Jobs for the result.`);
   } catch (error) { button.disabled = false; showNotice(error.message, true); }
 });
 $("#deployApprovedPatches").addEventListener("click", () => {
