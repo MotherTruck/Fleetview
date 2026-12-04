@@ -122,9 +122,11 @@
       </section>
 
       <section class="page" data-page-panel="docker">
+        <section class="metrics" id="dockerFleetStats" aria-label="Docker fleet totals"></section>
+
         <section class="panel" data-admin-only>
           <div class="panel-heading">
-            <div><p class="eyebrow">DOCKER</p><h2>Container updates</h2></div>
+            <div><p class="eyebrow">DOCKER</p><h2><span class="panel-icon" aria-hidden="true">🔄</span>Container updates</h2></div>
             <button type="button" id="openContainerUpdates" class="secondary">Manage</button>
           </div>
           <p id="containerUpdatesSummary" class="form-note">Loading…</p>
@@ -132,11 +134,11 @@
 
         <section class="panel">
           <div class="panel-heading">
-            <div><p class="eyebrow">DOCKER</p><h2>All containers</h2></div>
+            <div><p class="eyebrow">DOCKER</p><h2><span class="panel-icon" aria-hidden="true">📦</span>All containers</h2></div>
             <span class="panel-note">Across every device that reports Docker as available</span>
           </div>
           <div class="table-wrap">
-            <table>
+            <table class="docker-table">
               <thead><tr><th>Device</th><th>Container</th><th>Image</th><th>State</th><th>Status</th><th>Ports</th><th>Controls</th></tr></thead>
               <tbody id="dockerFleetTable"><tr><td colspan="7" class="empty">No containers reported yet.</td></tr></tbody>
             </table>
@@ -145,12 +147,12 @@
 
         <section class="panel">
           <div class="panel-heading">
-            <div><p class="eyebrow">DOCKER</p><h2>All volumes</h2></div>
+            <div><p class="eyebrow">DOCKER</p><h2><span class="panel-icon" aria-hidden="true">💾</span>All volumes</h2></div>
             <button type="button" id="pruneAllVolumesButton" class="secondary">Prune all unused</button>
           </div>
           <p class="panel-note">Across every device that reports Docker as available -- a volume is only ever local to the device it's on, same as Docker itself sees it.</p>
           <div class="table-wrap">
-            <table>
+            <table class="docker-table">
               <thead><tr><th>Device</th><th>Volume</th><th>Driver</th><th>Mountpoint</th><th>Created</th><th>Status</th><th>Controls</th></tr></thead>
               <tbody id="dockerFleetVolumeTable"><tr><td colspan="7" class="empty">No volumes reported yet.</td></tr></tbody>
             </table>
@@ -159,12 +161,12 @@
 
         <section class="panel">
           <div class="panel-heading">
-            <div><p class="eyebrow">DOCKER</p><h2>All networks</h2></div>
+            <div><p class="eyebrow">DOCKER</p><h2><span class="panel-icon" aria-hidden="true">🌐</span>All networks</h2></div>
             <button type="button" id="pruneAllNetworksButton" class="secondary">Prune all unused</button>
           </div>
           <p class="panel-note">Across every device that reports Docker as available -- a network is only ever local to the device it's on. The three built-in networks (bridge, host, none) are never removable, by Docker's own rule.</p>
           <div class="table-wrap">
-            <table>
+            <table class="docker-table">
               <thead><tr><th>Device</th><th>Network</th><th>Driver</th><th>Subnet</th><th>Containers</th><th>Status</th><th>Controls</th></tr></thead>
               <tbody id="dockerFleetNetworkTable"><tr><td colspan="7" class="empty">No networks reported yet.</td></tr></tbody>
             </table>
@@ -830,12 +832,12 @@ FLEETVIEW_PORT=8080</code></pre>
       </div>
       <div id="dockerVolumesPanel" class="panel-body" hidden>
         <div class="monitoring-heading">
-          <div><p class="eyebrow">STORAGE</p><h3>Volumes</h3></div>
+          <div><p class="eyebrow">STORAGE</p><h3><span class="panel-icon" aria-hidden="true">💾</span>Volumes</h3></div>
           <button id="pruneVolumesButton" type="button" class="secondary">Prune unused volumes</button>
         </div>
         <p class="form-note">A volume is "unused" when no container (running or stopped) references it. Removing one deletes its data permanently -- this cannot be undone. Requires agent 0.31.0+.</p>
         <div class="table-wrap detail-table-wrap">
-          <table>
+          <table class="docker-table">
             <thead><tr><th>Name</th><th>Driver</th><th>Mountpoint</th><th>Created</th><th>Status</th><th></th></tr></thead>
             <tbody id="dockerVolumeRows"></tbody>
           </table>
@@ -843,12 +845,12 @@ FLEETVIEW_PORT=8080</code></pre>
       </div>
       <div id="dockerNetworksPanel" class="panel-body" hidden>
         <div class="monitoring-heading">
-          <div><p class="eyebrow">NETWORKING</p><h3>Networks</h3></div>
+          <div><p class="eyebrow">NETWORKING</p><h3><span class="panel-icon" aria-hidden="true">🌐</span>Networks</h3></div>
           <button id="pruneNetworksButton" type="button" class="secondary">Prune unused networks</button>
         </div>
         <p class="form-note">A network is "unused" when no container is attached to it -- the three built-in networks (bridge, host, none) are never removable, by Docker's own rule, regardless of status shown here. Requires agent 0.34.0+.</p>
         <div class="table-wrap detail-table-wrap">
-          <table>
+          <table class="docker-table">
             <thead><tr><th>Name</th><th>Driver</th><th>Subnet</th><th>Containers</th><th>Status</th><th></th></tr></thead>
             <tbody id="dockerNetworkRows"></tbody>
           </table>

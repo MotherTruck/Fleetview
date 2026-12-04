@@ -360,3 +360,7 @@ body[data-role="viewer"] #patchScheduleForm { display: none; }
 #patchControls { border-top: 1px solid var(--border); }
 .theme-swatch:hover { filter: brightness(1.08); }
 .theme-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg); }
+
+.panel-icon { display: inline-block; margin-right: 8px; filter: grayscale(.15); }
+.docker-table tbody tr { transition: background-color .12s ease; }
+.docker-table tbody tr:hover { background: var(--raised); }

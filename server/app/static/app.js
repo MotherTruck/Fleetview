@@ -577,6 +577,16 @@ function escapeHtml(value = "") {
   return node.innerHTML;
 }
 
+// Maps a Docker container state to one of the existing pill color classes
+// (no new CSS -- these already exist for job/vulnerability status) so
+// "paused"/"restarting" reads as a caution color instead of lumping every
+// non-running state into one flat gray.
+function containerStatePillClass(dockerState) {
+  if (dockerState === "running") return "succeeded";
+  if (dockerState === "paused" || dockerState === "restarting") return "pending";
+  return "unknown";
+}
+
 function applyPermissions() {
   const role = state.user?.role || "";
   document.body.dataset.role = role;
@@ -1334,6 +1344,28 @@ function renderDashboard() {
   }).join("") : '<div class="empty">No devices have enrolled.</div>';
 }
 
+function renderDockerFleetStats() {
+  const summary = $("#dockerFleetStats");
+  if (!summary) return;
+  let devicesWithDocker = 0, containersRunning = 0, containersTotal = 0, volumesUnused = 0, networksUnused = 0;
+  for (const device of state.devices) {
+    const inventory = device.inventory || {};
+    if (!inventory.docker_available) continue;
+    devicesWithDocker += 1;
+    const containers = Array.isArray(inventory.docker_containers) ? inventory.docker_containers : [];
+    containersTotal += containers.length;
+    containersRunning += containers.filter((c) => c.state === "running").length;
+    volumesUnused += (Array.isArray(inventory.docker_volumes) ? inventory.docker_volumes : []).filter((v) => !v.in_use).length;
+    networksUnused += (Array.isArray(inventory.docker_networks) ? inventory.docker_networks : []).filter((n) => !n.in_use).length;
+  }
+  summary.innerHTML = `
+    <article><span>Devices running Docker</span><strong>${devicesWithDocker}</strong></article>
+    <article><span>Containers running</span><strong>${containersRunning}</strong><small>of ${containersTotal} total</small></article>
+    <article><span>Unused volumes</span><strong>${volumesUnused}</strong><small>safe to prune</small></article>
+    <article><span>Unused networks</span><strong>${networksUnused}</strong><small>safe to prune</small></article>
+  `;
+}
+
 function renderDockerFleetTable() {
   const table = $("#dockerFleetTable");
   if (!table) return;
@@ -1355,7 +1387,7 @@ function renderDockerFleetTable() {
       }).join(", ") : "—";
       const actions = ["running", "paused", "restarting"].includes(item.state) ? ["stop", "restart"] : ["start"];
       const controls = canManage ? actions.map(action => `<button type="button" class="secondary" data-docker-action="${action}" data-container-id="${escapeHtml(item.id)}" data-device-id="${escapeHtml(device.id)}">${action[0].toUpperCase() + action.slice(1)}</button>`).join(" ") : "—";
-      rows.push(`<tr><td>${escapeHtml(device.display_name || device.hostname)}</td><td class="package-name">${escapeHtml(item.name || item.id)}</td><td><code>${escapeHtml(item.image)}</code></td><td><span class="pill ${item.state === "running" ? "succeeded" : "unknown"}">${escapeHtml(item.state)}</span></td><td>${escapeHtml(item.status)}</td><td>${escapeHtml(ports || "—")}</td><td>${controls}</td></tr>`);
+      rows.push(`<tr><td>${escapeHtml(device.display_name || device.hostname)}</td><td class="package-name">${escapeHtml(item.name || item.id)}</td><td><code>${escapeHtml(item.image)}</code></td><td><span class="pill ${containerStatePillClass(item.state)}">${escapeHtml(item.state)}</span></td><td>${escapeHtml(item.status)}</td><td>${escapeHtml(ports || "—")}</td><td>${controls}</td></tr>`);
     }
   }
   table.innerHTML = rows.length ? rows.join("") : '<tr><td colspan="7" class="empty">No containers reported yet.</td></tr>';
@@ -2188,6 +2220,7 @@ async function deployPackage(deviceIds, packageName) {
 function render() {
   renderDashboard();
   renderPatching();
+  renderDockerFleetStats();
   renderDockerFleetTable();
   renderDockerFleetVolumesTable();
   renderDockerFleetNetworksTable();
@@ -2857,7 +2890,7 @@ function renderDeviceDetails() {
       const canManage = state.user?.role !== "viewer" && agentReady && device.agent_settings?.docker_inventory_enabled !== false;
       const actions = ["running", "paused", "restarting"].includes(item.state) ? ["stop", "restart"] : ["start"];
       const controls = canManage ? actions.map(action => `<button type="button" class="secondary" data-docker-action="${action}" data-container-id="${escapeHtml(item.id)}">${action[0].toUpperCase() + action.slice(1)}</button>`).join(" ") : "—";
-      return `<tr><td class="package-name">${escapeHtml(item.name || item.id)}</td><td><code>${escapeHtml(item.image)}</code></td><td><span class="pill ${item.state === "running" ? "succeeded" : "unknown"}">${escapeHtml(item.state)}</span></td><td>${escapeHtml(item.status)}</td><td>${escapeHtml(ports || "—")}</td><td>${escapeHtml(fullDate(item.created_at))}</td><td>${controls}</td></tr>`;
+      return `<tr><td class="package-name">${escapeHtml(item.name || item.id)}</td><td><code>${escapeHtml(item.image)}</code></td><td><span class="pill ${containerStatePillClass(item.state)}">${escapeHtml(item.state)}</span></td><td>${escapeHtml(item.status)}</td><td>${escapeHtml(ports || "—")}</td><td>${escapeHtml(fullDate(item.created_at))}</td><td>${controls}</td></tr>`;
     }).join("") : '<tr><td colspan="7" class="empty">Docker is available, but no containers were returned.</td></tr>';
     $("#detailFootnote").textContent = `Docker inventory from the last device scan: ${fullDate(device.last_scan_at)}. Actions require agent 0.15.0, run when it checks in, and refresh inventory afterward.`;
   } else if (state.detailTab === "patches") {
