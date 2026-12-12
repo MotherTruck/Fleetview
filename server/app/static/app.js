@@ -1296,6 +1296,58 @@ function plaintextWarningNote(device) {
   return '<p class="scan-note"><span class="pill severity-high">Unencrypted</span> Sending credentials over plain HTTP -- see docs/TLS.md to switch this device to HTTPS.</p>';
 }
 
+// Certificates within CERT_WARN_DAYS are flagged on the Certificates page;
+// within CERT_URGENT_DAYS (or already expired) they also count as a
+// health warning on the Dashboard.
+const CERT_WARN_DAYS = 30;
+const CERT_URGENT_DAYS = 14;
+
+function deviceCertificates(device) {
+  const list = device.inventory?.tls_certificates;
+  return Array.isArray(list) ? list : null;
+}
+
+function certDaysLeft(notAfter) {
+  const expires = Date.parse(notAfter);
+  return Number.isNaN(expires) ? null : Math.floor((expires - Date.now()) / 86400000);
+}
+
+function certExpiryDate(value) {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "Unknown";
+}
+
+function certDaysPill(days) {
+  if (days === null) return '<span class="pill unknown">Unknown</span>';
+  if (days < 0) return `<span class="pill severity-critical cert-pill">Expired ${-days}d ago</span>`;
+  const level = days <= CERT_URGENT_DAYS ? "severity-high" : days <= CERT_WARN_DAYS ? "severity-medium" : "succeeded";
+  return `<span class="pill ${level}">${days}d</span>`;
+}
+
+function certSubjectCell(cert) {
+  const otherNames = (cert.dns_names || []).filter((name) => name !== cert.subject);
+  return `<span class="package-name">${escapeHtml(cert.subject)}</span>`
+    + (cert.self_signed ? ' <span class="pill tag-pill">Self-signed</span>' : "")
+    + (otherNames.length ? `<small class="cert-names">${escapeHtml(otherNames.join(", "))}</small>` : "");
+}
+
+function urgentCertificates(device) {
+  return (deviceCertificates(device) || []).filter((cert) => {
+    const days = certDaysLeft(cert.not_after);
+    return days !== null && days <= CERT_URGENT_DAYS;
+  });
+}
+
+function certificateWarningNote(device) {
+  const urgent = urgentCertificates(device);
+  if (!urgent.length) return "";
+  const expired = urgent.filter((cert) => certDaysLeft(cert.not_after) < 0).length;
+  const text = expired
+    ? `${expired} certificate${expired === 1 ? " has" : "s have"} expired`
+    : `${urgent.length} certificate${urgent.length === 1 ? " expires" : "s expire"} within ${CERT_URGENT_DAYS} days`;
+  return `<p class="scan-note"><span class="pill ${expired ? "severity-critical" : "severity-high"}">Certificate</span> ${text} -- see Certificates.</p>`;
+}
+
 function renderDashboard() {
   const monitored = state.devices.filter((device) => device.metrics);
   const average = (values) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
@@ -1306,7 +1358,7 @@ function renderDashboard() {
     const cpu = Number(metricValue(device, "cpu_percent", 0));
     const memory = usagePercent(metricValue(device, "memory_used_bytes"), metricValue(device, "memory_total_bytes")) || 0;
     const disk = usagePercent(metricValue(device, "disk_used_bytes"), metricValue(device, "disk_total_bytes")) || 0;
-    return !device.online || cpu >= 90 || memory >= 90 || disk >= 90 || device.inventory?.plaintext_warning;
+    return !device.online || cpu >= 90 || memory >= 90 || disk >= 90 || device.inventory?.plaintext_warning || urgentCertificates(device).length > 0;
   }).length;
 
   $("#onlineDeviceCount").textContent = `${state.devices.filter((device) => device.online).length}/${state.devices.length}`;
@@ -1321,6 +1373,7 @@ function renderDashboard() {
       return `<article class="monitor-card waiting">
         <div class="device-top"><div><h3>${escapeHtml(device.display_name || device.hostname)}</h3><div class="device-subtitle">${escapeHtml(device.os_name || device.platform)}</div></div><div class="status ${device.online ? "online" : ""}"><span class="dot"></span>${device.online ? "Online" : "Offline"}</div></div>
         ${plaintextWarningNote(device)}
+      ${certificateWarningNote(device)}
         <div class="telemetry-wait">Waiting for the first telemetry sample from agent ${escapeHtml(device.agent_version || "")}. Samples arrive once per minute.</div>
       </article>`;
     }
@@ -1339,9 +1392,42 @@ function renderDashboard() {
       </div>
       <div class="live-secondary"><span>↓ ${formatRate(metrics.network_receive_bps)}</span><span>↑ ${formatRate(metrics.network_transmit_bps)}</span><span>CPU ${escapeHtml(temperature)}</span><span>${escapeHtml(gpuSummary)}</span><span>${metrics.process_count || 0} processes</span></div>
       ${plaintextWarningNote(device)}
+      ${certificateWarningNote(device)}
       <p class="scan-note">Sampled ${relativeTime(metrics.recorded_at)} · Select for history</p>
     </article>`;
   }).join("") : '<div class="empty">No devices have enrolled.</div>';
+}
+
+function renderCertificatesPage() {
+  const stats = $("#certificateFleetStats");
+  const table = $("#certificateFleetTable");
+  if (!stats || !table) return;
+  const rows = [];
+  let reporting = 0;
+  for (const device of state.devices) {
+    const certs = deviceCertificates(device);
+    if (!certs) continue;
+    reporting += 1;
+    for (const cert of certs) rows.push({ device, cert, days: certDaysLeft(cert.not_after) });
+  }
+  rows.sort((a, b) => (a.days ?? Infinity) - (b.days ?? Infinity));
+  const expired = rows.filter((row) => row.days !== null && row.days < 0).length;
+  const expiring = rows.filter((row) => row.days !== null && row.days >= 0 && row.days <= CERT_WARN_DAYS).length;
+  const selfSigned = rows.filter((row) => row.cert.self_signed).length;
+  stats.innerHTML = `
+    <article><span>Certificates tracked</span><strong>${rows.length}</strong><small>on ${reporting} device${reporting === 1 ? "" : "s"}</small></article>
+    <article><span>Expired</span><strong class="${expired ? "alert" : ""}">${expired}</strong><small>renew now</small></article>
+    <article><span>Expiring within ${CERT_WARN_DAYS} days</span><strong class="${expiring ? "caution" : ""}">${expiring}</strong><small>renew soon</small></article>
+    <article><span>Self-signed</span><strong>${selfSigned}</strong><small>not publicly trusted</small></article>`;
+  table.innerHTML = rows.length ? rows.map(({ device, cert, days }) => `<tr>
+      <td><button type="button" class="link-button" data-action="details" data-tab="certificates" data-device-id="${escapeHtml(device.id)}">${escapeHtml(device.display_name || device.hostname)}</button></td>
+      <td>${certSubjectCell(cert)}</td>
+      <td>${escapeHtml(cert.issuer)}</td>
+      <td>${escapeHtml((cert.sources || []).join(", "))}</td>
+      <td title="${escapeHtml(fullDate(cert.not_after))}">${escapeHtml(certExpiryDate(cert.not_after))}</td>
+      <td>${certDaysPill(days)}</td>
+    </tr>`).join("")
+    : `<tr><td colspan="6" class="empty">${reporting ? "No TLS certificates were found on any reporting device." : "No certificates reported yet. Devices start reporting once their agent is on 0.35.0 or later."}</td></tr>`;
 }
 
 function renderDockerFleetStats() {
@@ -2224,6 +2310,7 @@ function render() {
   renderDockerFleetTable();
   renderDockerFleetVolumesTable();
   renderDockerFleetNetworksTable();
+  renderCertificatesPage();
   renderInventory();
   renderDeploy();
   renderReports();
@@ -2777,6 +2864,9 @@ function renderDeviceDetails() {
   const dockerAvailable = inventory.docker_available === true;
   $("#dockerContainersTab").hidden = !dockerAvailable;
   if (!dockerAvailable && state.detailTab === "docker") state.detailTab = "overview";
+  const certificatesReported = deviceCertificates(device) !== null;
+  $("#certificatesTab").hidden = !certificatesReported;
+  if (!certificatesReported && state.detailTab === "certificates") state.detailTab = "overview";
   const versionParts = String(device.agent_version || "").split(".").map(Number);
   const terminalSupported = state.user?.role === "admin" && (versionParts[0] > 0 || (versionParts[0] === 0 && versionParts[1] >= 18));
   $("#terminalTab").hidden = !terminalSupported;
@@ -2861,6 +2951,7 @@ function renderDeviceDetails() {
     vulnerabilities: device.vulnerabilities || [],
     installed: device.installed_packages || [],
     docker: Array.isArray(inventory.docker_containers) ? inventory.docker_containers : [],
+    certificates: deviceCertificates(device) || [],
   };
   const source = sources[state.detailTab] || [];
   const filtered = source.filter((item) => Object.values(item).some((value) => String(value ?? "").toLowerCase().includes(query)));
@@ -2870,6 +2961,7 @@ function renderDeviceDetails() {
     vulnerabilities: filtered.length === 1 ? "vulnerability" : "vulnerabilities",
     installed: filtered.length === 1 ? "installed package" : "installed packages",
     docker: filtered.length === 1 ? "Docker container" : "Docker containers",
+    certificates: filtered.length === 1 ? "certificate" : "certificates",
   };
   $("#detailTableSummary").textContent = filtered.length > visible.length
     ? `Showing the first ${visible.length} of ${filtered.length} matches. Refine the search to narrow the list.`
@@ -2893,6 +2985,16 @@ function renderDeviceDetails() {
       return `<tr><td class="package-name">${escapeHtml(item.name || item.id)}</td><td><code>${escapeHtml(item.image)}</code></td><td><span class="pill ${containerStatePillClass(item.state)}">${escapeHtml(item.state)}</span></td><td>${escapeHtml(item.status)}</td><td>${escapeHtml(ports || "—")}</td><td>${escapeHtml(fullDate(item.created_at))}</td><td>${controls}</td></tr>`;
     }).join("") : '<tr><td colspan="7" class="empty">Docker is available, but no containers were returned.</td></tr>';
     $("#detailFootnote").textContent = `Docker inventory from the last device scan: ${fullDate(device.last_scan_at)}. Actions require agent 0.15.0, run when it checks in, and refresh inventory afterward.`;
+  } else if (state.detailTab === "certificates") {
+    $("#detailTableHead").innerHTML = "<tr><th>Certificate</th><th>Issuer</th><th>Found on</th><th>Expires</th><th>Days left</th></tr>";
+    $("#detailTableBody").innerHTML = visible.length ? visible.map((cert) => `<tr>
+      <td>${certSubjectCell(cert)}</td>
+      <td>${escapeHtml(cert.issuer)}</td>
+      <td>${escapeHtml((cert.sources || []).join(", "))}</td>
+      <td title="${escapeHtml(fullDate(cert.not_after))}">${escapeHtml(certExpiryDate(cert.not_after))}</td>
+      <td>${certDaysPill(certDaysLeft(cert.not_after))}</td>
+    </tr>`).join("") : '<tr><td colspan="5" class="empty">No TLS certificates were found on this device.</td></tr>';
+    $("#detailFootnote").textContent = "Read from every TCP port this device is listening on (over loopback), Let's Encrypt certificate files, and on Windows the LocalMachine\\My store. Refreshed about once an hour.";
   } else if (state.detailTab === "patches") {
     const approvals = state.patchApprovals[device.id] || [];
     const decisions = new Map(approvals.map(item => [`${item.key}\u0000${item.available_version}`, item]));
@@ -3129,6 +3231,7 @@ $("#appTabs").addEventListener("click", (event) => {
 $("#patchDevices").addEventListener("click", handleDeviceAction);
 $("#inventoryDevices").addEventListener("click", handleDeviceAction);
 $("#networkTopologyTable").addEventListener("click", handleDeviceAction);
+$("#certificateFleetTable").addEventListener("click", handleDeviceAction);
 function resetComposeForm() {
   $("#composeForm").reset();
   // HTMLFormElement.reset() doesn't fire a change event, so the mode

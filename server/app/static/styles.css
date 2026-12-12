@@ -362,5 +362,14 @@ body[data-role="viewer"] #patchScheduleForm { display: none; }
 .theme-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg); }
 
 .panel-icon { display: inline-block; margin-right: 8px; filter: grayscale(.15); }
+/* A note sitting directly in a .panel (which has no padding of its own)
+   otherwise runs flush against the panel border. */
+.panel > .panel-note, .panel > .form-note { margin: 14px 22px; }
+.link-button { padding: 0; border: 0; border-radius: 0; background: none; color: var(--accent); font-weight: 650; text-align: left; }
+.link-button:hover { filter: none; text-decoration: underline; }
+.pill.cert-pill { text-transform: none; white-space: nowrap; }
+.cert-names { display: block; max-width: 320px; margin-top: 3px; color: var(--muted); font-size: .72rem; white-space: normal; }
+.metrics strong.alert { color: #ff9c9c; }
+.metrics strong.caution { color: #f7d488; }
 .docker-table tbody tr { transition: background-color .12s ease; }
 .docker-table tbody tr:hover { background: var(--raised); }

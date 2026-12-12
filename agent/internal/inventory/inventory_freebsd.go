@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"fleetview-agent/internal/certs"
 	"fleetview-agent/internal/containers"
 	"fleetview-agent/internal/screen"
 )
@@ -41,6 +42,9 @@ func Collect(dockerInventoryEnabled bool) (System, error) {
 		"uptime_seconds":            uptimeSeconds(),
 		"remote_control":            screen.Detect(),
 	}
+	certCtx, certCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	details["tls_certificates"] = certs.Collect(certCtx)
+	certCancel()
 	if dockerInventoryEnabled {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		dockerAvailable, dockerContainers, dockerErr := containers.Collect(ctx)

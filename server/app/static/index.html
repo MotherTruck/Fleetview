@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/styles.css?v=0.23.1">
+    <link rel="stylesheet" href="/static/styles.css?v=0.35.0">
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
   </head>
   <body class="signed-out">
@@ -64,6 +64,7 @@
       <button class="app-tab active" data-page="dashboard">Dashboard</button>
       <button class="app-tab" data-page="patching">Patching</button>
       <button class="app-tab" data-page="docker" hidden>Docker</button>
+      <button class="app-tab" data-page="certificates">Certificates</button>
       <button class="app-tab" data-page="inventory">Inventory</button>
       <button class="app-tab" data-page="deploy">Deploy</button>
       <button class="app-tab" data-page="reports">Reports</button>
@@ -169,6 +170,24 @@
             <table class="docker-table">
               <thead><tr><th>Device</th><th>Network</th><th>Driver</th><th>Subnet</th><th>Containers</th><th>Status</th><th>Controls</th></tr></thead>
               <tbody id="dockerFleetNetworkTable"><tr><td colspan="7" class="empty">No networks reported yet.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section class="page" data-page-panel="certificates">
+        <section class="metrics" id="certificateFleetStats" aria-label="Certificate totals"></section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">CERTIFICATES</p><h2><span class="panel-icon" aria-hidden="true">🔐</span>All certificates</h2></div>
+            <span class="panel-note">Soonest expiry first</span>
+          </div>
+          <p class="panel-note">Each device's agent reads the TLS certificate served on every port it's listening on, plus Let's Encrypt certificates on disk and (on Windows) the machine certificate store, about once an hour. Requires agent 0.35.0+.</p>
+          <div class="table-wrap">
+            <table class="docker-table">
+              <thead><tr><th>Device</th><th>Certificate</th><th>Issuer</th><th>Found on</th><th>Expires</th><th>Days left</th></tr></thead>
+              <tbody id="certificateFleetTable"><tr><td colspan="6" class="empty">No certificates reported yet.</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -718,6 +737,7 @@ FLEETVIEW_PORT=8080</code></pre>
           <button class="tab" data-detail-tab="vulnerabilities" role="tab">Vulnerabilities</button>
           <button class="tab" data-detail-tab="installed" role="tab">Installed software</button>
           <button id="dockerContainersTab" class="tab" data-detail-tab="docker" role="tab" hidden>Docker Containers</button>
+          <button id="certificatesTab" class="tab" data-detail-tab="certificates" role="tab" hidden>Certificates</button>
           <button id="terminalTab" class="tab" data-detail-tab="terminal" role="tab" hidden>Terminal</button>
           <button id="screenTab" class="tab" data-detail-tab="screen" hidden title="Opens in a new window">Remote control ↗</button>
           <button id="filesTab" class="tab" data-detail-tab="files" role="tab" hidden>Files</button>
@@ -1001,6 +1021,6 @@ FLEETVIEW_PORT=8080</code></pre>
 
     <script src="/static/vendor/xterm/xterm.js" defer></script>
     <script src="/static/vendor/xterm/xterm-addon-fit.js" defer></script>
-    <script src="/static/app.js?v=0.23.1" defer></script>
+    <script src="/static/app.js?v=0.35.0" defer></script>
   </body>
 </html>
