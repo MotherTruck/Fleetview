@@ -2055,13 +2055,82 @@ const ruleKindLabels = {
   device_offline: "Device offline",
   resource_threshold: "Resource usage",
   vulnerability_found: "Critical/High vulnerability",
-  job_failed: "Job failed",
+  security_updates: "Security updates pending",
+  cert_expiring: "Certificate expiring",
+  container_down: "Container down",
+  job_failed: "Task failed",
+  job_succeeded: "Task completed",
+};
+
+// Task types an alert rule can watch. Keys must match the server's
+// ALERTABLE_JOB_TYPES allowlist in alerting.rs.
+const alertJobTypes = {
+  INSTALL_APPROVED_UPDATES: "Install approved patches",
+  INSTALL_UPDATES: "Install all updates",
+  INSTALL_PACKAGE: "Install package",
+  INSTALL_CUSTOM_PACKAGE: "Install custom package",
+  UNINSTALL_PACKAGE: "Uninstall package",
+  RUN_COMMAND: "Script / command",
+  UPGRADE_AGENT: "Agent upgrade",
+  UPDATE_CONTAINER: "Container image update",
+  DOCKER_COMPOSE_UP: "Docker Compose up",
+  DOCKER_CONTAINER_ACTION: "Container start/stop/restart",
+  DOCKER_VOLUME_REMOVE: "Docker volume remove",
+  DOCKER_VOLUME_PRUNE: "Docker volume prune",
+  DOCKER_NETWORK_REMOVE: "Docker network remove",
+  DOCKER_NETWORK_PRUNE: "Docker network prune",
+  SCAN_DEVICE: "Inventory scan",
+  SCAN_VULNERABILITIES: "Vulnerability scan",
+  NETWORK_DIAGNOSTIC: "Network diagnostic",
+  WAKE_ON_LAN: "Wake-on-LAN",
+  MIGRATE_SERVER: "Server migration",
+};
+
+const ruleThresholdSpec = {
+  device_offline: { label: "Offline for more than (minutes)", placeholder: "minutes", value: 15, max: 10080 },
+  resource_threshold: { label: "Above (percent)", placeholder: "percent", value: 90, max: 100 },
+  cert_expiring: { label: "Expires within (days)", placeholder: "days", value: 30, max: 365 },
+  security_updates: { label: "At least this many pending", placeholder: "updates", value: 1, max: 10000 },
 };
 
 function ruleConditionText(rule) {
-  if (rule.kind === "device_offline") return `Offline > ${rule.threshold_value} min`;
-  if (rule.kind === "resource_threshold") return `${rule.metric} > ${rule.threshold_value}%`;
-  return ruleKindLabels[rule.kind] || rule.kind;
+  const jobLabel = (type) => alertJobTypes[type] || type;
+  switch (rule.kind) {
+    case "device_offline": return `Offline > ${rule.threshold_value} min`;
+    case "resource_threshold": return `${rule.metric} > ${rule.threshold_value}%`;
+    case "cert_expiring": return `Certificate expires within ${rule.threshold_value} days`;
+    case "security_updates": return `≥ ${rule.threshold_value ?? 1} security update${(rule.threshold_value ?? 1) === 1 ? "" : "s"} pending`;
+    case "container_down": return rule.metric ? `Container "${rule.metric}" not running` : "Any container crashed/unhealthy";
+    case "job_failed": return rule.metric ? `${jobLabel(rule.metric)} failed` : "Any task failed";
+    case "job_succeeded": return `${jobLabel(rule.metric)} completed`;
+    default: return ruleKindLabels[rule.kind] || rule.kind;
+  }
+}
+
+function syncRuleFormFields() {
+  const kind = $("#ruleKind").value;
+  $("#ruleMetricField").hidden = kind !== "resource_threshold";
+  $("#ruleContainerField").hidden = kind !== "container_down";
+  const isJob = kind === "job_failed" || kind === "job_succeeded";
+  $("#ruleJobTypeField").hidden = !isJob;
+  if (isJob) {
+    const select = $("#ruleJobType");
+    const previous = select.value;
+    select.innerHTML = (kind === "job_failed" ? '<option value="">Any task</option>' : "")
+      + Object.entries(alertJobTypes).map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("");
+    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+  }
+  const spec = ruleThresholdSpec[kind];
+  $("#ruleThresholdField").hidden = !spec;
+  const input = $("#ruleThreshold");
+  input.required = Boolean(spec);
+  if (spec) {
+    $("#ruleThresholdLabel").textContent = spec.label;
+    input.placeholder = spec.placeholder;
+    input.max = spec.max;
+    if (!input.value || input.dataset.kind !== kind) input.value = spec.value;
+    input.dataset.kind = kind;
+  }
 }
 
 function renderChannels() {
@@ -4241,12 +4310,8 @@ $("#channelRows").addEventListener("click", async (event) => {
   }
 });
 
-$("#ruleKind").addEventListener("change", () => {
-  const kind = $("#ruleKind").value;
-  $("#ruleMetricField").hidden = kind !== "resource_threshold";
-  $("#ruleThresholdField").hidden = !["resource_threshold", "device_offline"].includes(kind);
-  $("#ruleThreshold").placeholder = kind === "device_offline" ? "minutes" : "percent";
-});
+$("#ruleKind").addEventListener("change", syncRuleFormFields);
+syncRuleFormFields();
 $("#alertRuleForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const kind = $("#ruleKind").value;
@@ -4256,17 +4321,15 @@ $("#alertRuleForm").addEventListener("submit", async (event) => {
     tag_filter: $("#ruleTagFilter").value.trim() || null,
     action_script_id: $("#ruleActionScript").value || null,
   };
-  if (kind === "resource_threshold") {
-    body.metric = $("#ruleMetric").value;
-    body.threshold_value = Number($("#ruleThreshold").value);
-  } else if (kind === "device_offline") {
-    body.threshold_value = Number($("#ruleThreshold").value);
-  }
+  if (kind === "resource_threshold") body.metric = $("#ruleMetric").value;
+  if (kind === "container_down") body.metric = $("#ruleContainer").value.trim() || null;
+  if (kind === "job_failed" || kind === "job_succeeded") body.metric = $("#ruleJobType").value || null;
+  if (ruleThresholdSpec[kind]) body.threshold_value = Number($("#ruleThreshold").value);
   try {
     await api("/api/v1/admin/alert-rules", { method: "POST", body: JSON.stringify(body) });
     event.target.reset();
-    $("#ruleMetricField").hidden = true;
-    $("#ruleThresholdField").hidden = true;
+    $("#ruleThreshold").dataset.kind = "";
+    syncRuleFormFields();
     showNotice("Alert rule added.");
     await refresh();
   } catch (error) { showNotice(error.message, true); }

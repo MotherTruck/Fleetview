@@ -207,7 +207,44 @@ struct RulePayload {
     action_script_id: Option<String>,
 }
 
-const VALID_KINDS: &[&str] = &["device_offline", "resource_threshold", "vulnerability_found", "job_failed"];
+const VALID_KINDS: &[&str] = &[
+    "device_offline",
+    "resource_threshold",
+    "vulnerability_found",
+    "security_updates",
+    "cert_expiring",
+    "container_down",
+    "job_failed",
+    "job_succeeded",
+];
+
+/// Event-driven kinds: notified from job completion, never evaluated by
+/// the level-triggered loop (they have nothing to "resolve").
+const EVENT_KINDS: &[&str] = &["job_failed", "job_succeeded"];
+
+/// Job types a job_failed / job_succeeded rule can be narrowed to. Kept as
+/// an allowlist so a typo can't create a rule that silently never fires.
+const ALERTABLE_JOB_TYPES: &[&str] = &[
+    "INSTALL_UPDATES",
+    "INSTALL_APPROVED_UPDATES",
+    "INSTALL_PACKAGE",
+    "INSTALL_CUSTOM_PACKAGE",
+    "UNINSTALL_PACKAGE",
+    "RUN_COMMAND",
+    "SCAN_DEVICE",
+    "SCAN_VULNERABILITIES",
+    "UPGRADE_AGENT",
+    "UPDATE_CONTAINER",
+    "DOCKER_CONTAINER_ACTION",
+    "DOCKER_COMPOSE_UP",
+    "DOCKER_VOLUME_REMOVE",
+    "DOCKER_VOLUME_PRUNE",
+    "DOCKER_NETWORK_REMOVE",
+    "DOCKER_NETWORK_PRUNE",
+    "NETWORK_DIAGNOSTIC",
+    "WAKE_ON_LAN",
+    "MIGRATE_SERVER",
+];
 
 fn validate_rule(payload: &RulePayload) -> Result<(), ApiError> {
     if payload.name.trim().is_empty() || payload.name.len() > 255 {
@@ -225,6 +262,52 @@ fn validate_rule(payload: &RulePayload) -> Result<(), ApiError> {
         };
         if !(1.0..=100.0).contains(&value) {
             return Err(ApiError::bad_request("threshold_value must be between 1 and 100"));
+        }
+    }
+    if payload.kind == "cert_expiring" {
+        let Some(value) = payload.threshold_value else {
+            return Err(ApiError::bad_request("cert_expiring rules need a threshold_value (days)"));
+        };
+        if !(1.0..=365.0).contains(&value) {
+            return Err(ApiError::bad_request("threshold_value must be between 1 and 365 days"));
+        }
+    }
+    if payload.kind == "security_updates" {
+        if let Some(value) = payload.threshold_value {
+            if !(1.0..=10000.0).contains(&value) {
+                return Err(ApiError::bad_request("threshold_value must be at least 1 update"));
+            }
+        }
+    }
+    if payload.kind == "container_down" {
+        if let Some(name) = payload.metric.as_deref() {
+            let valid = !name.is_empty()
+                && name.len() <= 255
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+            if !valid {
+                return Err(ApiError::bad_request("Container name may only contain letters, digits, '_', '.' and '-'"));
+            }
+        }
+    }
+    if EVENT_KINDS.contains(&payload.kind.as_str()) {
+        match payload.metric.as_deref() {
+            Some(job_type) if !ALERTABLE_JOB_TYPES.contains(&job_type) => {
+                return Err(ApiError::bad_request("Unknown task type"));
+            }
+            None if payload.kind == "job_succeeded" => {
+                // Every scan is a job too; "any successful job" would
+                // notify on every routine inventory pass.
+                return Err(ApiError::bad_request("job_succeeded rules need a task type (metric)"));
+            }
+            _ => {}
+        }
+        // An action script runs as a RUN_COMMAND job itself; letting its
+        // own success re-trigger the rule would loop forever.
+        if payload.kind == "job_succeeded"
+            && payload.metric.as_deref() == Some("RUN_COMMAND")
+            && payload.action_script_id.is_some()
+        {
+            return Err(ApiError::bad_request("A 'script/command succeeded' rule can't also run a script (it would trigger itself)"));
         }
     }
     if payload.kind == "device_offline" {
@@ -345,7 +428,7 @@ async fn delete_rule(State(state): State<Arc<AppState>>, _admin: Admin, Path(id)
 /// so a slow or unreachable webhook never adds latency to the agent's
 /// job-completion request.
 pub async fn notify_job_failed(db: &PgPool, device: &Device, job_type: &str, job_id: &str, error: Option<&str>) {
-    let rules = matching_enabled_rules(db, "job_failed", device).await;
+    let rules = matching_job_rules(db, "job_failed", device, job_type).await;
     if rules.is_empty() {
         return;
     }
@@ -361,10 +444,32 @@ pub async fn notify_job_failed(db: &PgPool, device: &Device, job_type: &str, job
     }
 }
 
-async fn matching_enabled_rules(db: &PgPool, kind: &str, device: &Device) -> Vec<(String, Option<String>)> {
-    let rules = sqlx::query("SELECT name, tag_filter, action_script_id FROM alert_rules WHERE kind = $1 AND enabled = true")
-        .bind(kind)
-        .fetch_all(db)
+/// Called from devices::complete_job when a job reports "succeeded".
+/// Only rules narrowed to this exact job type match (see validate_rule).
+pub async fn notify_job_succeeded(db: &PgPool, device: &Device, job_type: &str, job_id: &str) {
+    let rules = matching_job_rules(db, "job_succeeded", device, job_type).await;
+    if rules.is_empty() {
+        return;
+    }
+    let name = device_label(device);
+    let title = format!("Job completed on {name}");
+    let message = format!("{job_type} (job {job_id}) completed successfully on {name}.");
+    notify_all_channels(db, &title, &message).await;
+    for (rule_name, action_script_id) in rules {
+        trigger_action(db, action_script_id, device, &rule_name).await;
+    }
+}
+
+/// Enabled rules of `kind` that cover this device's tags and either name
+/// this job type or (metric NULL) cover every job type.
+async fn matching_job_rules(db: &PgPool, kind: &str, device: &Device, job_type: &str) -> Vec<(String, Option<String>)> {
+    let rules = sqlx::query(
+        "SELECT name, tag_filter, action_script_id FROM alert_rules \
+         WHERE kind = $1 AND enabled = true AND (metric IS NULL OR metric = $2)",
+    )
+    .bind(kind)
+    .bind(job_type)
+    .fetch_all(db)
         .await;
     let Ok(rules) = rules else { return Vec::new() };
     rules
@@ -420,7 +525,7 @@ pub async fn evaluate_loop(db: PgPool) {
 async fn evaluate_once(db: &PgPool) -> Result<(), sqlx::Error> {
     let rules = sqlx::query(
         "SELECT id, name, kind, metric, threshold_value, tag_filter, action_script_id FROM alert_rules \
-         WHERE enabled = true AND kind != 'job_failed'",
+         WHERE enabled = true AND kind NOT IN ('job_failed', 'job_succeeded')",
     )
     .fetch_all(db)
     .await?;
@@ -545,6 +650,204 @@ fn evaluate_condition(kind: &str, metric: Option<&str>, threshold: Option<f64>, 
             });
             (critical_or_high, Some(format!("{} has a CRITICAL or HIGH severity vulnerability finding.", device_label(device))))
         }
+        "security_updates" => {
+            let minimum = threshold.unwrap_or(1.0).max(1.0);
+            let count = device.security_update_count as f64;
+            (
+                count >= minimum,
+                Some(format!("{} has {} pending security update(s).", device_label(device), device.security_update_count)),
+            )
+        }
+        "cert_expiring" => {
+            let Some(days) = threshold else { return (false, None) };
+            let soon = expiring_certificates(device, days, Utc::now());
+            if soon.is_empty() {
+                return (false, None);
+            }
+            (true, Some(format!("{}: {}", device_label(device), soon.join("; "))))
+        }
+        "container_down" => {
+            let down = down_containers(device, metric);
+            if down.is_empty() {
+                return (false, None);
+            }
+            (true, Some(format!("{}: {}", device_label(device), down.join("; "))))
+        }
         _ => (false, None),
+    }
+}
+
+/// Human-readable lines for every certificate on the device that expires
+/// within `days` (already-expired ones included).
+fn expiring_certificates(device: &Device, days: f64, now: chrono::DateTime<Utc>) -> Vec<String> {
+    let Some(certs) = device.inventory.get("tls_certificates").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let window = chrono::Duration::seconds((days * 86400.0) as i64);
+    certs
+        .iter()
+        .filter_map(|cert| {
+            let not_after = cert.get("not_after").and_then(Value::as_str)?;
+            let not_after = chrono::DateTime::parse_from_rfc3339(not_after).ok()?.with_timezone(&Utc);
+            if not_after - now > window {
+                return None;
+            }
+            let subject = cert.get("subject").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("certificate");
+            let remaining = (not_after - now).num_days();
+            let when = if not_after <= now {
+                format!("expired {}", not_after.format("%Y-%m-%d"))
+            } else {
+                format!("expires {} ({remaining} days)", not_after.format("%Y-%m-%d"))
+            };
+            let sources = cert
+                .get("sources")
+                .and_then(Value::as_array)
+                .map(|s| s.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default();
+            Some(if sources.is_empty() { format!("{subject} {when}") } else { format!("{subject} {when} [{sources}]") })
+        })
+        .collect()
+}
+
+/// Containers that need attention. With a container name, that container
+/// counts as down whenever it isn't running (or is unhealthy). Without
+/// one, only containers that look broken count -- restarting, dead,
+/// unhealthy, or exited with a non-zero code -- so containers someone
+/// stopped on purpose (exit 0) don't fire.
+fn down_containers(device: &Device, name_filter: Option<&str>) -> Vec<String> {
+    let Some(containers) = device.inventory.get("docker_containers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    containers
+        .iter()
+        .filter_map(|container| {
+            let name = container.get("name").and_then(Value::as_str).unwrap_or("").trim_start_matches('/');
+            let state = container.get("state").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            let status = container.get("status").and_then(Value::as_str).unwrap_or("");
+            let unhealthy = status.contains("(unhealthy)");
+            let down = match name_filter {
+                Some(filter) => {
+                    if name != filter {
+                        return None;
+                    }
+                    state != "running" || unhealthy
+                }
+                None => {
+                    unhealthy
+                        || matches!(state.as_str(), "restarting" | "dead")
+                        || (state == "exited" && !status.starts_with("Exited (0)"))
+                }
+            };
+            down.then(|| format!("container {name} is {}", if status.is_empty() { state.as_str() } else { status }))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(inventory: Value, security_updates: i32) -> Device {
+        Device {
+            id: "d1".into(),
+            hostname: "host".into(),
+            display_name: Some("nas".into()),
+            platform: "linux".into(),
+            os_name: None,
+            os_version: None,
+            architecture: None,
+            package_manager: None,
+            agent_version: Some("0.35.0".into()),
+            agent_token_hash: String::new(),
+            enrolled_at: Utc::now(),
+            last_seen: Utc::now(),
+            inventory,
+            installed_packages: json!([]),
+            available_updates: json!([]),
+            update_count: 0,
+            security_update_count: security_updates,
+            last_scan_at: None,
+        }
+    }
+
+    fn rule(kind: &str, metric: Option<&str>, threshold: Option<f64>, action: Option<&str>) -> RulePayload {
+        RulePayload {
+            name: "r".into(),
+            kind: kind.into(),
+            metric: metric.map(Into::into),
+            threshold_value: threshold,
+            tag_filter: None,
+            enabled: true,
+            action_script_id: action.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn cert_expiring_fires_inside_window_only() {
+        let now = Utc::now();
+        let iso = |days: i64| (now + chrono::Duration::days(days)).to_rfc3339();
+        let d = device(
+            json!({"tls_certificates": [
+                {"subject": "old.lab", "not_after": iso(-2), "sources": ["tcp/443"]},
+                {"subject": "soon.lab", "not_after": iso(10), "sources": []},
+                {"subject": "fine.lab", "not_after": iso(90)},
+                {"subject": "garbage", "not_after": "not-a-date"}
+            ]}),
+            0,
+        );
+        let hits = expiring_certificates(&d, 14.0, now);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(hits[0].starts_with("old.lab expired") && hits[0].ends_with("[tcp/443]"));
+        assert!(hits[1].starts_with("soon.lab expires"));
+        assert!(evaluate_condition("cert_expiring", None, Some(14.0), &d).0);
+        assert!(!evaluate_condition("cert_expiring", None, Some(1.0), &device(json!({"tls_certificates": [{"subject": "x", "not_after": iso(30)}]}), 0)).0);
+        assert!(!evaluate_condition("cert_expiring", None, Some(30.0), &device(json!({}), 0)).0);
+    }
+
+    #[test]
+    fn container_down_ignores_clean_stops_unless_named() {
+        let d = device(
+            json!({"docker_containers": [
+                {"name": "web", "state": "running", "status": "Up 2 hours (healthy)"},
+                {"name": "db", "state": "running", "status": "Up 2 hours (unhealthy)"},
+                {"name": "job", "state": "exited", "status": "Exited (0) 1 hour ago"},
+                {"name": "crash", "state": "exited", "status": "Exited (137) 5 minutes ago"},
+                {"name": "loop", "state": "restarting", "status": "Restarting (1) 3 seconds ago"}
+            ]}),
+            0,
+        );
+        let any = down_containers(&d, None);
+        assert_eq!(any.len(), 3, "{any:?}");
+        assert!(any.iter().all(|line| !line.contains("container job ") && !line.contains("container web ")));
+        assert_eq!(down_containers(&d, Some("job")).len(), 1, "named container stopped cleanly still counts");
+        assert!(down_containers(&d, Some("web")).is_empty());
+        assert!(down_containers(&d, Some("missing")).is_empty());
+        assert!(!evaluate_condition("container_down", None, None, &device(json!({}), 0)).0);
+    }
+
+    #[test]
+    fn security_updates_threshold() {
+        assert!(!evaluate_condition("security_updates", None, None, &device(json!({}), 0)).0);
+        assert!(evaluate_condition("security_updates", None, None, &device(json!({}), 1)).0);
+        assert!(!evaluate_condition("security_updates", None, Some(5.0), &device(json!({}), 4)).0);
+        assert!(evaluate_condition("security_updates", None, Some(5.0), &device(json!({}), 5)).0);
+    }
+
+    #[test]
+    fn validates_new_rule_kinds() {
+        assert!(validate_rule(&rule("cert_expiring", None, Some(30.0), None)).is_ok());
+        assert!(validate_rule(&rule("cert_expiring", None, None, None)).is_err());
+        assert!(validate_rule(&rule("cert_expiring", None, Some(400.0), None)).is_err());
+        assert!(validate_rule(&rule("container_down", None, None, None)).is_ok());
+        assert!(validate_rule(&rule("container_down", Some("my-app_1"), None, None)).is_ok());
+        assert!(validate_rule(&rule("container_down", Some("bad name;"), None, None)).is_err());
+        assert!(validate_rule(&rule("security_updates", None, None, None)).is_ok());
+        assert!(validate_rule(&rule("job_failed", None, None, None)).is_ok());
+        assert!(validate_rule(&rule("job_failed", Some("INSTALL_APPROVED_UPDATES"), None, None)).is_ok());
+        assert!(validate_rule(&rule("job_failed", Some("NOPE"), None, None)).is_err());
+        assert!(validate_rule(&rule("job_succeeded", None, None, None)).is_err());
+        assert!(validate_rule(&rule("job_succeeded", Some("UPGRADE_AGENT"), None, Some("s1"))).is_ok());
+        assert!(validate_rule(&rule("job_succeeded", Some("RUN_COMMAND"), None, Some("s1"))).is_err());
+        assert!(validate_rule(&rule("job_succeeded", Some("RUN_COMMAND"), None, None)).is_ok());
     }
 }

@@ -887,6 +887,13 @@ async fn complete_job(
             let error_ref = if error.is_empty() { None } else { Some(error.as_str()) };
             crate::alerting::notify_job_failed(&db, &device, &job_type_owned, &job_id_owned, error_ref).await;
         });
+    } else if payload.status == "succeeded" {
+        let db = state.db.clone();
+        let job_type_owned = job_type.clone();
+        let job_id_owned = job_id.clone();
+        tokio::spawn(async move {
+            crate::alerting::notify_job_succeeded(&db, &device, &job_type_owned, &job_id_owned).await;
+        });
     }
     Ok(StatusCode::NO_CONTENT)
 }

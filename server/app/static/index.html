@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/styles.css?v=0.35.0">
+    <link rel="stylesheet" href="/static/styles.css?v=0.35.1">
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
   </head>
   <body class="signed-out">
@@ -638,21 +638,35 @@ FLEETVIEW_PORT=8080</code></pre>
           </div>
           <div class="panel-body">
             <h3>Alert rules</h3>
-            <p class="form-note">Every enabled channel above is notified when a rule starts firing, and again when it resolves (except "Job failed," a one-time event with nothing to resolve). Leave "Only devices tagged" blank to cover the whole fleet.</p>
+            <p class="form-note">Every enabled channel above is notified when a rule starts firing, and again when it resolves (except the task rules, which are one-time events with nothing to resolve). Leave "Only devices tagged" blank to cover the whole fleet.</p>
             <form id="alertRuleForm" class="settings-grid">
               <label>Name<input id="ruleName" type="text" maxlength="255" placeholder="e.g. Root disk almost full" required></label>
               <label>Condition
                 <select id="ruleKind">
-                  <option value="device_offline">Device offline</option>
-                  <option value="resource_threshold">Resource usage above threshold</option>
-                  <option value="vulnerability_found">Critical/High vulnerability found</option>
-                  <option value="job_failed">Job failed</option>
+                  <optgroup label="Device health">
+                    <option value="device_offline">Device offline</option>
+                    <option value="resource_threshold">Resource usage above threshold</option>
+                    <option value="container_down">Docker container down or unhealthy</option>
+                  </optgroup>
+                  <optgroup label="Security">
+                    <option value="vulnerability_found">Critical/High vulnerability found</option>
+                    <option value="security_updates">Security updates pending</option>
+                    <option value="cert_expiring">TLS certificate expiring</option>
+                  </optgroup>
+                  <optgroup label="Tasks">
+                    <option value="job_failed">Task failed</option>
+                    <option value="job_succeeded">Task completed</option>
+                  </optgroup>
                 </select>
               </label>
               <label id="ruleMetricField" hidden>Metric
                 <select id="ruleMetric"><option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Root disk</option></select>
               </label>
-              <label id="ruleThresholdField" hidden>Threshold<input id="ruleThreshold" type="number" min="1" step="1"></label>
+              <label id="ruleJobTypeField" hidden>Task type
+                <select id="ruleJobType"></select>
+              </label>
+              <label id="ruleContainerField" hidden>Only this container (optional)<input id="ruleContainer" type="text" maxlength="255" pattern="[A-Za-z0-9_.\-]+" placeholder="blank = any crashed/unhealthy container"></label>
+              <label id="ruleThresholdField" hidden><span id="ruleThresholdLabel">Threshold</span><input id="ruleThreshold" type="number" min="1" step="1"></label>
               <label>Only devices tagged (optional)<input id="ruleTagFilter" type="text" placeholder="e.g. production"></label>
               <label>Also run this script when it fires (optional)
                 <select id="ruleActionScript"><option value="">None -- notify only</option></select>
@@ -1021,6 +1035,6 @@ FLEETVIEW_PORT=8080</code></pre>
 
     <script src="/static/vendor/xterm/xterm.js" defer></script>
     <script src="/static/vendor/xterm/xterm-addon-fit.js" defer></script>
-    <script src="/static/app.js?v=0.35.0" defer></script>
+    <script src="/static/app.js?v=0.35.1" defer></script>
   </body>
 </html>
