@@ -1820,8 +1820,23 @@ function renderJobs() {
       <td>${escapeHtml(names[job.device_id] || job.device_id)}</td>
       <td>${jobStatusCell(job)}</td>
       <td>${relativeTime(job.created_at)}</td>
-      <td>${escapeHtml(job.error || (job.exit_code === null ? "—" : `Exit ${job.exit_code}`))}</td>
-    </tr>`).join("") : '<tr><td colspan="5" class="empty">No jobs yet.</td></tr>';
+      <td class="job-result" title="${escapeHtml(job.error || "")}">${escapeHtml(job.error || (job.exit_code === null ? "—" : `Exit ${job.exit_code}`))}</td>
+      <td>${job.output || job.error ? `<button type="button" class="secondary small-button" data-job-output="${escapeHtml(job.id)}">Output</button>` : ""}</td>
+    </tr>`).join("") : '<tr><td colspan="6" class="empty">No jobs yet.</td></tr>';
+}
+
+function openJobOutput(jobId) {
+  const job = state.jobs.find((item) => item.id === jobId);
+  if (!job) return;
+  const device = state.devices.find((item) => item.id === job.device_id);
+  $("#jobOutputTitle").textContent = jobTypeLabels[job.type] || job.type;
+  $("#jobOutputMeta").textContent = [device ? (device.display_name || device.hostname) : job.device_id, job.status, job.exit_code === null || job.exit_code === undefined ? null : `exit ${job.exit_code}`, job.completed_at ? fullDate(job.completed_at) : null].filter(Boolean).join(" · ");
+  $("#jobOutputError").hidden = !job.error;
+  $("#jobOutputError").textContent = job.error || "";
+  const text = $("#jobOutputText");
+  text.textContent = job.output || "(no output captured)";
+  $("#jobOutputDialog").showModal();
+  text.scrollTop = text.scrollHeight;
 }
 
 function renderDeployDevices() {
@@ -3705,6 +3720,11 @@ $("#inventoryDevices").addEventListener("click", handleDeviceAction);
 $("#networkTopologyTable").addEventListener("click", handleDeviceAction);
 $("#certificateFleetTable").addEventListener("click", handleDeviceAction);
 $("#activeAlerts").addEventListener("click", handleDeviceAction);
+$("#jobs").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-job-output]");
+  if (button) openJobOutput(button.dataset.jobOutput);
+});
+$("#closeJobOutput").addEventListener("click", () => $("#jobOutputDialog").close());
 $("#upcomingItems").addEventListener("click", handleDeviceAction);
 $("#explorerBody").addEventListener("click", handleDeviceAction);
 $("#explorerTabs").addEventListener("click", (event) => {

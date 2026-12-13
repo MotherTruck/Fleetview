@@ -3,6 +3,7 @@ package packages
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"time"
@@ -68,7 +69,7 @@ func Uninstall(parent context.Context, manager string, name string) (string, int
 	var executable string
 	switch manager {
 	case "apt":
-		executable, args = "apt-get", []string{"-y", "remove", "--", name}
+		executable, args = "apt-get", aptInstallCommand("remove", name)
 	case "pacman":
 		executable, args = "pacman", []string{"-R", "--noconfirm", "--", name}
 	case "pkg":
@@ -80,7 +81,14 @@ func Uninstall(parent context.Context, manager string, name string) (string, int
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, executable, args...).CombinedOutput()
+	command := exec.CommandContext(ctx, executable, args...)
+	if manager == "apt" {
+		command.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	}
+	output, err := command.CombinedOutput()
+	if manager == "apt" {
+		err = aptFailure("apt-get remove", output, err)
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

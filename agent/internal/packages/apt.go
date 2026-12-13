@@ -45,12 +45,12 @@ func (APT) Installed(ctx context.Context) ([]model.Package, error) {
 func (APT) Updates(ctx context.Context) ([]model.Update, error) {
 	updateCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	updateOutput, err := exec.CommandContext(updateCtx, "apt-get", append([]string{"update"}, aptSandboxArgs...)...).CombinedOutput()
+	updateOutput, err := aptGetUpdate(updateCtx)
 	if err != nil {
 		if updateCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("apt-get update timed out after 5 minutes")
 		}
-		return nil, fmt.Errorf("apt-get update: %w: %s", err, strings.TrimSpace(string(updateOutput)))
+		return nil, aptFailure("apt-get update", updateOutput, err)
 	}
 	command := exec.CommandContext(ctx, "apt", "list", "--upgradable")
 	output, err := command.CombinedOutput()
@@ -81,14 +81,15 @@ func (APT) Updates(ctx context.Context) ([]model.Update, error) {
 func (APT) InstallUpdates() (string, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
-	updateOutput, updateErr := exec.CommandContext(ctx, "apt-get", append([]string{"update"}, aptSandboxArgs...)...).CombinedOutput()
+	updateOutput, updateErr := aptGetUpdate(ctx)
 	if updateErr != nil {
-		return truncate(string(updateOutput), 1_048_576), exitCode(updateErr), updateErr
+		return truncate(string(updateOutput), 1_048_576), exitCode(updateErr), aptFailure("apt-get update", updateOutput, updateErr)
 	}
-	command := exec.CommandContext(ctx, "apt-get", append([]string{"-y", "upgrade"}, aptSandboxArgs...)...)
+	command := exec.CommandContext(ctx, "apt-get", append(append([]string{"-y"}, append(aptSandboxArgs, aptInstallArgs...)...), "upgrade")...)
 	command.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 	upgradeOutput, err := command.CombinedOutput()
 	output := append(updateOutput, upgradeOutput...)
+	err = aptFailure("apt-get upgrade", upgradeOutput, err)
 	if ctx.Err() == context.DeadlineExceeded {
 		err = fmt.Errorf("update timed out after two hours")
 	}
@@ -98,18 +99,56 @@ func (APT) InstallUpdates() (string, int, error) {
 func (APT) Install(parent context.Context, packageName string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
-	updateOutput, updateErr := exec.CommandContext(ctx, "apt-get", append([]string{"update"}, aptSandboxArgs...)...).CombinedOutput()
+	updateOutput, updateErr := aptGetUpdate(ctx)
 	if updateErr != nil {
-		return truncate(string(updateOutput), 1_048_576), exitCode(updateErr), updateErr
+		return truncate(string(updateOutput), 1_048_576), exitCode(updateErr), aptFailure("apt-get update", updateOutput, updateErr)
 	}
-	command := exec.CommandContext(ctx, "apt-get", append([]string{"-y", "install", "--", packageName}, aptSandboxArgs...)...)
+	// Options must come before "--": everything after it is read as a
+	// package name (apt would try to install packages called "-o").
+	command := exec.CommandContext(ctx, "apt-get", aptInstallCommand("install", packageName)...)
 	command.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 	installOutput, err := command.CombinedOutput()
 	output := append(updateOutput, installOutput...)
+	err = aptFailure("apt-get install", installOutput, err)
 	if ctx.Err() == context.DeadlineExceeded {
 		err = fmt.Errorf("install timed out after 30 minutes")
 	}
 	return truncate(string(output), 1_048_576), exitCode(err), err
+}
+
+// aptLockRetryInterval/aptLockRetryLimit: how often and for how long
+// aptGetUpdate retries while another apt process (apt-daily,
+// unattended-upgrades) holds the package-lists lock. Unlike the dpkg lock,
+// that lock has no DPkg::Lock::Timeout-style wait of its own, so without
+// this a patch job that happens to start during apt-daily's refresh fails
+// straight away with exit 100.
+var (
+	aptLockRetryInterval = 10 * time.Second
+	aptLockRetryLimit    = 10 * time.Minute
+)
+
+func aptGetUpdate(ctx context.Context) ([]byte, error) {
+	deadline := time.Now().Add(aptLockRetryLimit)
+	for {
+		output, err := exec.CommandContext(ctx, "apt-get", append([]string{"update"}, aptSandboxArgs...)...).CombinedOutput()
+		if err == nil || !strings.Contains(string(output), "Could not get lock") || time.Now().After(deadline) {
+			return output, err
+		}
+		select {
+		case <-ctx.Done():
+			return output, err
+		case <-time.After(aptLockRetryInterval):
+		}
+	}
+}
+
+// aptInstallCommand builds "apt-get -y <options> <verb> -- <packages>",
+// keeping every -o option ahead of the "--" separator.
+func aptInstallCommand(verb string, packages ...string) []string {
+	args := append([]string{"-y"}, aptSandboxArgs...)
+	args = append(args, aptInstallArgs...)
+	args = append(args, verb, "--")
+	return append(args, packages...)
 }
 
 func exitCode(err error) int {

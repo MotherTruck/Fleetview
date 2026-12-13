@@ -80,19 +80,20 @@ func InstallApproved(parent context.Context, manager Manager, approved []model.A
 		for _, patch := range approved {
 			args = append(args, patch.Package+"="+patch.Version)
 		}
-		plan := exec.CommandContext(ctx, "apt-get", append(append([]string{"-s"}, args...), aptSandboxArgs...)...)
+		plan := exec.CommandContext(ctx, "apt-get", append(append([]string{"-s"}, aptSandboxArgs...), args...)...)
 		plan.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		preview, planErr := plan.CombinedOutput()
 		if planErr != nil {
-			return truncate(string(preview), 1_048_576), exitCode(planErr), planErr
+			return truncate(string(preview), 1_048_576), exitCode(planErr), aptFailure("apt-get (checking the approved patch set)", preview, planErr)
 		}
 		if err := verifyAPTPlan(string(preview), wanted); err != nil {
 			return truncate(string(preview), 1_048_576), -1, err
 		}
-		command := exec.CommandContext(ctx, "apt-get", append(append([]string{"-y"}, args...), aptSandboxArgs...)...)
+		runArgs := append(append([]string{"-y"}, append(aptSandboxArgs, aptInstallArgs...)...), args...)
+		command := exec.CommandContext(ctx, "apt-get", runArgs...)
 		command.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		output, runErr := command.CombinedOutput()
-		return truncate(string(output), 1_048_576), exitCode(runErr), runErr
+		return truncate(string(output), 1_048_576), exitCode(runErr), aptFailure("apt-get install (approved patches)", output, runErr)
 	case "winget":
 		// Entries merged in from Windows Update (see entriesToUpdates,
 		// windowsupdatetable.go) are identified by a KB number, not a real

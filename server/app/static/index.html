@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/styles.css?v=0.36.0">
+    <link rel="stylesheet" href="/static/styles.css?v=0.36.1">
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
   </head>
   <body class="signed-out">
@@ -133,8 +133,8 @@
           <div class="panel-heading"><div><p class="eyebrow">ACTIVITY</p><h2>Recent jobs</h2></div></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Type</th><th>Device</th><th>Status</th><th>Created</th><th>Result</th></tr></thead>
-              <tbody id="jobs"><tr><td colspan="5" class="empty">No job data loaded.</td></tr></tbody>
+              <thead><tr><th>Type</th><th>Device</th><th>Status</th><th>Created</th><th>Result</th><th></th></tr></thead>
+              <tbody id="jobs"><tr><td colspan="6" class="empty">No job data loaded.</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -1007,6 +1007,23 @@ FLEETVIEW_PORT=8080</code></pre>
       </form>
     </dialog>
 
+    <dialog id="jobOutputDialog" class="device-dialog job-output-dialog">
+      <div class="detail-header">
+        <div>
+          <p class="eyebrow">JOB OUTPUT</p>
+          <h2 id="jobOutputTitle">Job</h2>
+          <div class="device-subtitle" id="jobOutputMeta"></div>
+        </div>
+        <div class="detail-header-actions">
+          <button id="closeJobOutput" type="button" class="icon-button secondary" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div class="job-output-body">
+        <p id="jobOutputError" class="job-output-error" hidden></p>
+        <pre id="jobOutputText" class="job-output-text"></pre>
+      </div>
+    </dialog>
+
     <dialog id="filesSendDialog" class="device-dialog">
       <form id="filesSendForm" class="files-edit-form">
         <div class="detail-header">
@@ -1095,6 +1112,6 @@ FLEETVIEW_PORT=8080</code></pre>
 
     <script src="/static/vendor/xterm/xterm.js" defer></script>
     <script src="/static/vendor/xterm/xterm-addon-fit.js" defer></script>
-    <script src="/static/app.js?v=0.36.0" defer></script>
+    <script src="/static/app.js?v=0.36.1" defer></script>
   </body>
 </html>
