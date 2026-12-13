@@ -19,6 +19,8 @@ const state = {
   inventoryTagFilter: "",
   notificationChannels: [],
   alertRules: [],
+  alertFirings: null,
+  explorer: { view: "patches", data: {}, loaded: false, loading: null, limit: 500, sort: {} },
   scripts: [],
   editingScriptId: null,
   reportRows: [],
@@ -862,6 +864,7 @@ function setPage(page) {
   document.querySelectorAll("[data-page]").forEach((button) => button.classList.toggle("active", button.dataset.page === highlightedPage));
   document.querySelectorAll("[data-page-panel]").forEach((panel) => panel.classList.toggle("active", panel.dataset.pagePanel === page));
   if (page === "admin" && state.user?.role === "admin") loadUsers();
+  if (page === "explorer") loadExplorer();
 }
 
 function renderAgentSettingsOptions() {
@@ -1297,8 +1300,8 @@ function plaintextWarningNote(device) {
 }
 
 // Certificates within CERT_WARN_DAYS are flagged on the Certificates page;
-// within CERT_URGENT_DAYS (or already expired) they also count as a
-// health warning on the Dashboard.
+// within CERT_WARN_DAYS (or already expired) they also count as a health
+// warning on the Dashboard; CERT_URGENT_DAYS only changes the colour.
 const CERT_WARN_DAYS = 30;
 const CERT_URGENT_DAYS = 14;
 
@@ -1331,10 +1334,12 @@ function certSubjectCell(cert) {
     + (otherNames.length ? `<small class="cert-names">${escapeHtml(otherNames.join(", "))}</small>` : "");
 }
 
+// Certificates expiring within CERT_WARN_DAYS (or already expired). These
+// count as a Dashboard health warning and appear under "Next 30 days".
 function urgentCertificates(device) {
   return (deviceCertificates(device) || []).filter((cert) => {
     const days = certDaysLeft(cert.not_after);
-    return days !== null && days <= CERT_URGENT_DAYS;
+    return days !== null && days <= CERT_WARN_DAYS;
   });
 }
 
@@ -1344,8 +1349,10 @@ function certificateWarningNote(device) {
   const expired = urgent.filter((cert) => certDaysLeft(cert.not_after) < 0).length;
   const text = expired
     ? `${expired} certificate${expired === 1 ? " has" : "s have"} expired`
-    : `${urgent.length} certificate${urgent.length === 1 ? " expires" : "s expire"} within ${CERT_URGENT_DAYS} days`;
-  return `<p class="scan-note"><span class="pill ${expired ? "severity-critical" : "severity-high"}">Certificate</span> ${text} -- see Certificates.</p>`;
+    : `${urgent.length} certificate${urgent.length === 1 ? " expires" : "s expire"} within ${CERT_WARN_DAYS} days`;
+  const soonest = Math.min(...urgent.map((cert) => certDaysLeft(cert.not_after)));
+  const level = expired ? "severity-critical" : soonest <= CERT_URGENT_DAYS ? "severity-high" : "severity-medium";
+  return `<p class="scan-note"><span class="pill ${level}">Certificate</span> ${text} -- see Certificates.</p>`;
 }
 
 function renderDashboard() {
@@ -2380,6 +2387,8 @@ function render() {
   renderDockerFleetVolumesTable();
   renderDockerFleetNetworksTable();
   renderCertificatesPage();
+  renderWatchPanels();
+  if (state.page === "explorer") loadExplorer();
   renderInventory();
   renderDeploy();
   renderReports();
@@ -3244,9 +3253,11 @@ async function refresh() {
       state.user.role === "admin" ? api("/api/v1/admin/alert-rules").catch(() => []) : Promise.resolve([]),
       state.user.role === "admin" ? api("/api/v1/admin/scripts").catch(() => []) : Promise.resolve([]),
       api("/api/v1/admin/container-updates").catch(() => ({ default_mode: "manual", images: [] })),
+      api("/api/v1/admin/alert-firings").catch(() => null),
     ]);
     if (!state.user || generation !== state.authGeneration) return;
-    [state.devices, state.jobs, state.enrollmentTokens, state.reportHistory, state.fleetSettings, state.packages, state.customPackages, state.publishedAgentVersion, state.integrations, state.notificationChannels, state.alertRules, state.scripts, state.containerUpdates] = results;
+    [state.devices, state.jobs, state.enrollmentTokens, state.reportHistory, state.fleetSettings, state.packages, state.customPackages, state.publishedAgentVersion, state.integrations, state.notificationChannels, state.alertRules, state.scripts, state.containerUpdates, state.alertFirings] = results;
+    state.explorer.loaded = false;
     showNotice(state.devices.length ? "Fleet data is current." : "Server is ready. Enroll the first agent to populate the fleet.");
     $("#refreshState").textContent = `Updated ${new Date().toLocaleTimeString()}`;
     render();
@@ -3283,6 +3294,398 @@ async function queueUpdate(deviceId) {
   } catch (error) { showNotice(error.message, true); }
 }
 
+// ---- Dashboard: active alerts + next 30 days ----
+
+function deviceName(deviceId) {
+  const device = state.devices.find((item) => item.id === deviceId);
+  return device ? (device.display_name || device.hostname) : "Removed device";
+}
+
+function deviceLink(deviceId, tab = "overview") {
+  return `<button type="button" class="link-button" data-action="details" data-tab="${tab}" data-device-id="${escapeHtml(deviceId)}">${escapeHtml(deviceName(deviceId))}</button>`;
+}
+
+function relativeAge(value) {
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 2880) return `${Math.round(minutes / 60)} h`;
+  return `${Math.round(minutes / 1440)} days`;
+}
+
+const firingTabs = { cert_expiring: "certificates", container_down: "docker", vulnerability_found: "vulnerabilities", security_updates: "patches", resource_threshold: "monitoring" };
+
+function renderWatchPanels() {
+  const alerts = $("#activeAlerts");
+  const firings = state.alertFirings;
+  if (firings === null) {
+    alerts.innerHTML = '<li class="empty">Active alerts unavailable (server update needed).</li>';
+    $("#activeAlertNote").textContent = "";
+  } else if (!firings.length) {
+    alerts.innerHTML = `<li class="empty">${state.user?.role === "admin" ? 'Nothing firing. Add rules under Admin → Alert rules.' : "Nothing firing."}</li>`;
+    $("#activeAlertNote").textContent = "All clear";
+  } else {
+    $("#activeAlertNote").textContent = `${firings.length} firing`;
+    alerts.innerHTML = firings.map((firing) => `<li>
+      <span class="pill severity-high">${escapeHtml(ruleKindLabels[firing.kind] || firing.kind)}</span>
+      <div><strong>${escapeHtml(firing.rule_name)}</strong> on ${deviceLink(firing.device_id, firingTabs[firing.kind] || "overview")}
+      <small>${escapeHtml(ruleConditionText({ ...firing, name: firing.rule_name }))} · firing for ${relativeAge(firing.first_fired_at)}</small></div>
+    </li>`).join("");
+  }
+
+  const upcoming = [];
+  for (const device of state.devices) {
+    for (const cert of urgentCertificates(device)) {
+      upcoming.push({ device, cert, days: certDaysLeft(cert.not_after) });
+    }
+  }
+  upcoming.sort((a, b) => a.days - b.days);
+  $("#upcomingItems").innerHTML = upcoming.length ? upcoming.map(({ device, cert, days }) => `<li>
+      ${certDaysPill(days)}
+      <div><strong>${escapeHtml(cert.subject || "Certificate")}</strong> on ${deviceLink(device.id, "certificates")}
+      <small>TLS certificate ${days < 0 ? "expired" : "expires"} ${escapeHtml(certExpiryDate(cert.not_after))}${(cert.sources || []).length ? ` · ${escapeHtml(cert.sources.join(", "))}` : ""}</small></div>
+    </li>`).join("") : '<li class="empty">Nothing expiring in the next 30 days.</li>';
+}
+
+// ---- Explorer: every patch / vulnerability / package / device, filterable ----
+
+const SEVERITY_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, UNKNOWN: 0 };
+
+function parseIPv4(text) {
+  const parts = String(text).trim().split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return null;
+  return parts.reduce((value, part) => value * 256 + Number(part), 0);
+}
+
+// Returns a predicate over a device's IP list. Accepts an exact/partial
+// address, a CIDR block (192.168.1.0/24) or a range (10.0.0.1-10.0.0.50).
+function ipMatcher(query) {
+  const text = query.trim();
+  if (!text) return null;
+  const cidr = text.match(/^([\d.]+)\/(\d{1,2})$/);
+  if (cidr && parseIPv4(cidr[1]) !== null && Number(cidr[2]) <= 32) {
+    const bits = Number(cidr[2]);
+    const size = 2 ** (32 - bits);
+    const base = Math.floor(parseIPv4(cidr[1]) / size) * size;
+    return (ips) => ips.some((ip) => { const value = parseIPv4(ip); return value !== null && value >= base && value < base + size; });
+  }
+  const range = text.match(/^([\d.]+)\s*-\s*([\d.]+)$/);
+  if (range && parseIPv4(range[1]) !== null && parseIPv4(range[2]) !== null) {
+    const low = Math.min(parseIPv4(range[1]), parseIPv4(range[2]));
+    const high = Math.max(parseIPv4(range[1]), parseIPv4(range[2]));
+    return (ips) => ips.some((ip) => { const value = parseIPv4(ip); return value !== null && value >= low && value <= high; });
+  }
+  const needle = text.toLowerCase();
+  return (ips) => ips.some((ip) => ip.toLowerCase().includes(needle));
+}
+
+function deviceIps(device) {
+  return Array.isArray(device?.inventory?.ip_addresses) ? device.inventory.ip_addresses : [];
+}
+
+function ipCell(device) {
+  const ips = deviceIps(device);
+  if (!ips.length) return "—";
+  const v4 = ips.filter((ip) => !ip.includes(":"));
+  const shown = (v4.length ? v4 : ips).slice(0, 2);
+  return `<span title="${escapeHtml(ips.join("\n"))}">${escapeHtml(shown.join(", "))}${ips.length > shown.length ? ` <small class="cert-names">+${ips.length - shown.length}</small>` : ""}</span>`;
+}
+
+function filteredExplorerDevices() {
+  const deviceText = $("#explorerDevice").value.trim().toLowerCase();
+  const kernel = $("#explorerKernel").value.trim().toLowerCase();
+  const os = $("#explorerOs").value.trim().toLowerCase();
+  const tag = $("#explorerTag").value;
+  const online = $("#explorerOnline").value;
+  const ipMatch = ipMatcher($("#explorerIp").value);
+  return new Map(state.devices.filter((device) => {
+    if (deviceText && !`${device.display_name || ""} ${device.hostname}`.toLowerCase().includes(deviceText)) return false;
+    if (kernel && !String(device.inventory?.kernel || "").toLowerCase().includes(kernel)) return false;
+    if (os && !`${device.os_name || ""} ${device.os_version || ""} ${device.platform || ""}`.toLowerCase().includes(os)) return false;
+    if (tag && !(device.tags || []).includes(tag)) return false;
+    if (online === "online" && !device.online) return false;
+    if (online === "offline" && device.online) return false;
+    if (ipMatch && !ipMatch(deviceIps(device))) return false;
+    return true;
+  }).map((device) => [device.id, device]));
+}
+
+const explorerColumns = {
+  patches: [
+    ["Device", (r) => r.device.display_name || r.device.hostname], ["IP", (r) => deviceIps(r.device).join(" ")],
+    ["Package", (r) => r.package], ["Installed", (r) => r.installed_version], ["Available", (r) => r.available_version],
+    ["Security", (r) => (r.security_update ? 1 : 0)], ["Reboot", (r) => (r.reboot_required ? 1 : 0)],
+  ],
+  vulnerabilities: [
+    ["Device", (r) => r.device.display_name || r.device.hostname], ["IP", (r) => deviceIps(r.device).join(" ")],
+    ["Severity", (r) => SEVERITY_RANK[String(r.severity || "UNKNOWN").toUpperCase()] ?? 0], ["ID", (r) => r.vulnerability_id],
+    ["Package", (r) => r.package], ["Installed", (r) => r.installed_version], ["Fixed in", (r) => r.fixed_version || ""],
+    ["Exposure", (r) => (r.exposure === "listening" ? 1 : 0)],
+  ],
+  software: [
+    ["Device", (r) => r.device.display_name || r.device.hostname], ["IP", (r) => deviceIps(r.device).join(" ")],
+    ["Package", (r) => r.name], ["Version", (r) => r.version], ["Architecture", (r) => r.architecture || ""], ["Source", (r) => r.source || ""],
+  ],
+  devices: [
+    ["Device", (r) => r.display_name || r.hostname], ["IP", (r) => deviceIps(r).join(" ")], ["OS", (r) => `${r.os_name || r.platform} ${r.os_version || ""}`],
+    ["Kernel", (r) => r.inventory?.kernel || ""], ["Agent", (r) => r.agent_version || ""], ["Status", (r) => (r.online ? 1 : 0)],
+    ["Patches", (r) => r.update_count], ["Security", (r) => r.security_update_count],
+    ["Vulns C/H", (r) => (r.vulnerability_severity_counts?.CRITICAL || 0) * 1000 + (r.vulnerability_severity_counts?.HIGH || 0)], ["Tags", (r) => (r.tags || []).join(" ")],
+  ],
+};
+
+function explorerRowHtml(view, r) {
+  const device = r.device;
+  switch (view) {
+    case "patches":
+      return `<tr><td>${deviceLink(r.device_id, "patches")}</td><td>${ipCell(device)}</td><td class="package-name">${escapeHtml(r.package)}</td><td><code>${escapeHtml(r.installed_version || "—")}</code></td><td><code>${escapeHtml(r.available_version || "—")}</code></td><td>${flagLabel(r.security_update)}</td><td>${flagLabel(r.reboot_required)}</td></tr>`;
+    case "vulnerabilities": {
+      const url = safeUrl(r.primary_url);
+      const id = url === "#" ? escapeHtml(r.vulnerability_id) : `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.vulnerability_id)}</a>`;
+      return `<tr title="${escapeHtml(r.title || "")}"><td>${deviceLink(r.device_id, "vulnerabilities")}</td><td>${ipCell(device)}</td><td>${severityPill(r.severity, r)}</td><td>${id}</td><td class="package-name">${escapeHtml(r.package)}</td><td><code>${escapeHtml(r.installed_version || "—")}</code></td><td><code>${escapeHtml(r.fixed_version || "Not available")}</code></td><td>${exposurePill(r)}</td></tr>`;
+    }
+    case "software":
+      return `<tr><td>${deviceLink(r.device_id, "installed")}</td><td>${ipCell(device)}</td><td class="package-name">${escapeHtml(r.name)}</td><td><code>${escapeHtml(r.version || "—")}</code></td><td>${escapeHtml(r.architecture || device?.architecture || "—")}</td><td>${escapeHtml(r.source || device?.package_manager || "—")}</td></tr>`;
+    default: {
+      const counts = r.vulnerability_severity_counts || {};
+      return `<tr><td>${deviceLink(r.id)}</td><td>${ipCell(r)}</td><td>${escapeHtml(`${r.os_name || r.platform} ${r.os_version || ""}`)}</td><td><code>${escapeHtml(r.inventory?.kernel || "—")}</code></td><td>${escapeHtml(r.agent_version || "—")}</td><td><span class="pill ${r.online ? "succeeded" : "unknown"}">${r.online ? "Online" : "Offline"}</span></td><td>${r.update_count}</td><td>${r.security_update_count}</td><td>${counts.CRITICAL || 0} / ${counts.HIGH || 0}</td><td>${(r.tags || []).map((tag) => `<span class="pill tag-pill">${escapeHtml(tag)}</span>`).join(" ") || "—"}</td></tr>`;
+    }
+  }
+}
+
+async function loadExplorer(force = false) {
+  const explorer = state.explorer;
+  if (explorer.loaded && !force) { renderExplorer(); return; }
+  if (explorer.loading) return explorer.loading;
+  $("#explorerSummary").textContent = "Loading fleet data…";
+  explorer.loading = Promise.all(["patches", "vulnerabilities", "software"].map((kind) => api(`/api/v1/admin/explorer/${kind}`).catch(() => null)))
+    .then(([patches, vulnerabilities, software]) => {
+      explorer.data = { patches, vulnerabilities, software };
+      explorer.loaded = true;
+    })
+    .finally(() => { explorer.loading = null; renderExplorer(); });
+  return explorer.loading;
+}
+
+function explorerFilteredRows(view, devices) {
+  const search = $("#explorerSearch").value.trim().toLowerCase();
+  if (view === "devices") {
+    return [...devices.values()].filter((device) => !search || `${device.display_name || ""} ${device.hostname} ${device.os_name || ""} ${device.inventory?.kernel || ""} ${deviceIps(device).join(" ")}`.toLowerCase().includes(search));
+  }
+  const rows = state.explorer.data[view];
+  if (!Array.isArray(rows)) return null;
+  const minSeverity = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }[$("#explorerSeverity").value] || 0;
+  const exposedOnly = $("#explorerExposed").checked;
+  const securityOnly = $("#explorerSecurity").checked;
+  const rebootOnly = $("#explorerReboot").checked;
+  const result = [];
+  for (const row of rows) {
+    const device = devices.get(row.device_id);
+    if (!device) continue;
+    if (view === "vulnerabilities") {
+      if (minSeverity && (SEVERITY_RANK[String(row.severity || "UNKNOWN").toUpperCase()] ?? 0) < minSeverity) continue;
+      if (exposedOnly && row.exposure !== "listening") continue;
+    }
+    if (view === "patches") {
+      if (securityOnly && !row.security_update) continue;
+      if (rebootOnly && !row.reboot_required) continue;
+    }
+    if (search) {
+      const haystack = view === "vulnerabilities"
+        ? `${row.vulnerability_id} ${row.package} ${row.title || ""} ${row.installed_version} ${row.fixed_version || ""}`
+        : view === "patches" ? `${row.package} ${row.installed_version} ${row.available_version}`
+        : `${row.name} ${row.version} ${row.source || ""}`;
+      if (!haystack.toLowerCase().includes(search)) continue;
+    }
+    result.push({ ...row, device });
+  }
+  return result;
+}
+
+function renderExplorer() {
+  const explorer = state.explorer;
+  const view = explorer.view;
+  document.querySelectorAll("[data-explorer-view]").forEach((button) => button.classList.toggle("active", button.dataset.explorerView === view));
+  document.querySelectorAll("[data-explorer-only]").forEach((field) => { field.hidden = field.dataset.explorerOnly !== view; });
+
+  const tagSelect = $("#explorerTag");
+  const tags = [...new Set(state.devices.flatMap((device) => device.tags || []))].sort();
+  const previousTag = tagSelect.value;
+  tagSelect.innerHTML = '<option value="">Any tag</option>' + tags.map((tag) => `<option value="${escapeHtml(tag)}">${escapeHtml(tag)}</option>`).join("");
+  if (tags.includes(previousTag)) tagSelect.value = previousTag;
+
+  const devices = filteredExplorerDevices();
+  const counts = {};
+  for (const kind of ["patches", "vulnerabilities", "software"]) counts[kind] = explorer.loaded ? explorerFilteredRows(kind, devices) : null;
+  const vulns = counts.vulnerabilities || [];
+  const critHigh = vulns.filter((row) => ["CRITICAL", "HIGH"].includes(String(row.severity).toUpperCase())).length;
+  const securityPatches = (counts.patches || []).filter((row) => row.security_update).length;
+  const fmt = (rows) => (rows === null ? "—" : rows.length.toLocaleString());
+  $("#explorerStats").innerHTML = `
+    <article><span>Devices matched</span><strong>${devices.size}</strong><small>of ${state.devices.length}</small></article>
+    <article><span>Patches</span><strong>${fmt(counts.patches)}</strong><small>${securityPatches} security</small></article>
+    <article><span>Vulnerabilities</span><strong class="${critHigh ? "alert" : ""}">${fmt(counts.vulnerabilities)}</strong><small>${critHigh} critical/high</small></article>
+    <article><span>Installed packages</span><strong>${fmt(counts.software)}</strong><small>across matched devices</small></article>`;
+
+  const columns = explorerColumns[view];
+  const sort = explorer.sort[view] || { index: view === "vulnerabilities" ? 2 : 0, desc: view === "vulnerabilities" };
+  $("#explorerHead").innerHTML = `<tr>${columns.map(([label], index) => `<th class="sortable${index === sort.index ? " active" : ""}" data-explorer-sort="${index}">${escapeHtml(label)}${index === sort.index ? (sort.desc ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>`;
+
+  let rows = view === "devices" ? explorerFilteredRows("devices", devices) : counts[view];
+  if (rows === null) {
+    $("#explorerBody").innerHTML = `<tr><td colspan="${columns.length}" class="empty">${explorer.loaded ? "This data couldn't be loaded (server update needed?)." : "Loading…"}</td></tr>`;
+    $("#explorerSummary").textContent = explorer.loaded ? "" : "Loading fleet data…";
+    $("#explorerMore").hidden = true;
+    return;
+  }
+  const key = columns[sort.index][1];
+  rows = rows.slice().sort((a, b) => {
+    const left = key(a); const right = key(b);
+    const order = typeof left === "number" && typeof right === "number" ? left - right : String(left ?? "").localeCompare(String(right ?? ""), undefined, { numeric: true, sensitivity: "base" });
+    return sort.desc ? -order : order;
+  });
+  explorer.visibleRows = rows;
+  const shown = rows.slice(0, explorer.limit);
+  $("#explorerBody").innerHTML = shown.length ? shown.map((row) => explorerRowHtml(view, row)).join("") : `<tr><td colspan="${columns.length}" class="empty">Nothing matches these filters.</td></tr>`;
+  $("#explorerSummary").textContent = `${rows.length.toLocaleString()} ${view === "devices" ? "device" : view === "software" ? "package" : view === "patches" ? "patch" : "vulnerability"} row${rows.length === 1 ? "" : "s"}${rows.length > shown.length ? ` · showing first ${shown.length.toLocaleString()}` : ""} · click a column to sort, drag a column edge to resize.`;
+  $("#explorerMore").hidden = rows.length <= shown.length;
+}
+
+function exportExplorerCsv() {
+  const view = state.explorer.view;
+  const rows = state.explorer.visibleRows || [];
+  const columns = explorerColumns[view];
+  const csvCell = (value) => {
+    let text = String(value ?? "");
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const exportValue = {
+    patches: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.package, r.installed_version, r.available_version, r.security_update ? "yes" : "no", r.reboot_required ? "yes" : "no"],
+    vulnerabilities: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.severity, r.vulnerability_id, r.package, r.installed_version, r.fixed_version || "", r.exposure === "listening" ? "listening" : ""],
+    software: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.name, r.version, r.architecture || "", r.source || ""],
+    devices: (r) => [r.display_name || r.hostname, deviceIps(r).join(" "), `${r.os_name || r.platform} ${r.os_version || ""}`.trim(), r.inventory?.kernel || "", r.agent_version || "", r.online ? "online" : "offline", r.update_count, r.security_update_count, `${r.vulnerability_severity_counts?.CRITICAL || 0}/${r.vulnerability_severity_counts?.HIGH || 0}`, (r.tags || []).join(" ")],
+  }[view];
+  const lines = [columns.map(([label]) => csvCell(label)).join(","), ...rows.map((row) => exportValue(row).map(csvCell).join(","))];
+  const blob = new Blob([lines.join("\r\n")], { type: "text/csv" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `fleetview-${view}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+// ---- Resizable table columns ----
+//
+// Drag the right edge of any column header to resize it. Widths are saved
+// per table (keyed by its tbody/table id and column label) in localStorage,
+// so they survive reloads; double-click an edge to reset that table.
+const COLUMN_WIDTH_KEY = "fleetview.columnWidths";
+const RESIZE_EDGE_PX = 7;
+let columnWidths = {};
+try { columnWidths = JSON.parse(localStorage.getItem(COLUMN_WIDTH_KEY) || "{}") || {}; } catch { columnWidths = {}; }
+
+function tableKey(table) {
+  return table.id || table.querySelector("tbody[id]")?.id || table.querySelector("thead[id]")?.id || null;
+}
+
+function saveColumnWidths() {
+  try { localStorage.setItem(COLUMN_WIDTH_KEY, JSON.stringify(columnWidths)); } catch { /* storage unavailable */ }
+}
+
+function columnLabel(th) {
+  return th.textContent.replace(/\s*[↑↓]\s*$/, "").trim();
+}
+
+function applyColumnWidths(table) {
+  const key = table && tableKey(table);
+  if (!key) return;
+  const saved = columnWidths[key] || {};
+  const headers = [...table.querySelectorAll("thead tr:first-child th")];
+  const matched = headers.some((th) => saved[columnLabel(th)]);
+  table.classList.toggle("resized", matched);
+  headers.forEach((th) => {
+    const width = matched ? saved[columnLabel(th)] : null;
+    th.style.width = width ? `${width}px` : "";
+  });
+}
+
+function resizeEdgeHeader(event) {
+  const th = event.target.closest?.("th");
+  if (!th || !th.closest("thead")) return null;
+  const rect = th.getBoundingClientRect();
+  return rect.right - event.clientX <= RESIZE_EDGE_PX && th.nextElementSibling ? th : null;
+}
+
+document.addEventListener("mousemove", (event) => {
+  if (document.body.classList.contains("column-resizing")) return;
+  const th = event.target.closest?.("thead th");
+  if (!th) return;
+  th.classList.toggle("resize-edge", Boolean(resizeEdgeHeader(event)));
+});
+
+let suppressHeaderClick = false;
+document.addEventListener("mousedown", (event) => {
+  if (event.button !== 0) return;
+  const th = resizeEdgeHeader(event);
+  if (!th) return;
+  event.preventDefault();
+  const table = th.closest("table");
+  const headers = [...table.querySelectorAll("thead tr:first-child th")];
+  // Freeze every column at its current rendered width first, so switching
+  // to table-layout: fixed doesn't make the other columns jump.
+  const widths = headers.map((header) => header.getBoundingClientRect().width);
+  headers.forEach((header, index) => { header.style.width = `${widths[index]}px`; });
+  table.classList.add("resized");
+  const startX = event.clientX;
+  const startWidth = th.getBoundingClientRect().width;
+  document.body.classList.add("column-resizing");
+  const onMove = (moveEvent) => {
+    th.style.width = `${Math.max(48, startWidth + moveEvent.clientX - startX)}px`;
+  };
+  const onUp = () => {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    document.body.classList.remove("column-resizing");
+    suppressHeaderClick = true;
+    setTimeout(() => { suppressHeaderClick = false; }, 0);
+    const key = tableKey(table);
+    if (key) {
+      columnWidths[key] = Object.fromEntries(headers.map((header) => [columnLabel(header), Math.round(header.getBoundingClientRect().width)]));
+      saveColumnWidths();
+    }
+  };
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+});
+
+// A resize drag ends with a click on the header; don't let it sort.
+document.addEventListener("click", (event) => {
+  if (suppressHeaderClick && event.target.closest?.("thead")) { event.stopPropagation(); event.preventDefault(); }
+}, true);
+
+document.addEventListener("dblclick", (event) => {
+  const th = resizeEdgeHeader(event);
+  if (!th) return;
+  const table = th.closest("table");
+  table.classList.remove("resized");
+  table.querySelectorAll("thead th").forEach((header) => { header.style.width = ""; });
+  const key = tableKey(table);
+  if (key) { delete columnWidths[key]; saveColumnWidths(); }
+});
+
+// Apply saved widths at startup, and again whenever a table's header is
+// re-rendered (device detail tabs, Explorer views, ...).
+document.querySelectorAll("table").forEach(applyColumnWidths);
+let columnWidthFrame = null;
+new MutationObserver((mutations) => {
+  if (columnWidthFrame || document.body.classList.contains("column-resizing")) return;
+  if (!mutations.some((mutation) => mutation.target.closest?.("thead") || [...mutation.addedNodes].some((node) => node.nodeName === "THEAD" || node.nodeName === "TR" && node.closest?.("thead")))) return;
+  columnWidthFrame = requestAnimationFrame(() => {
+    columnWidthFrame = null;
+    document.querySelectorAll("table").forEach(applyColumnWidths);
+  });
+}).observe(document.body, { childList: true, subtree: true });
+
 function handleDeviceAction(event) {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
@@ -3301,6 +3704,34 @@ $("#patchDevices").addEventListener("click", handleDeviceAction);
 $("#inventoryDevices").addEventListener("click", handleDeviceAction);
 $("#networkTopologyTable").addEventListener("click", handleDeviceAction);
 $("#certificateFleetTable").addEventListener("click", handleDeviceAction);
+$("#activeAlerts").addEventListener("click", handleDeviceAction);
+$("#upcomingItems").addEventListener("click", handleDeviceAction);
+$("#explorerBody").addEventListener("click", handleDeviceAction);
+$("#explorerTabs").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-explorer-view]");
+  if (!button) return;
+  state.explorer.view = button.dataset.explorerView;
+  state.explorer.limit = 500;
+  renderExplorer();
+});
+$("#explorerHead").addEventListener("click", (event) => {
+  const th = event.target.closest("[data-explorer-sort]");
+  if (!th) return;
+  const index = Number(th.dataset.explorerSort);
+  const current = state.explorer.sort[state.explorer.view] || { index: state.explorer.view === "vulnerabilities" ? 2 : 0, desc: state.explorer.view === "vulnerabilities" };
+  state.explorer.sort[state.explorer.view] = { index, desc: current.index === index ? !current.desc : false };
+  renderExplorer();
+});
+let explorerFilterTimer = null;
+$("#explorerFilters").addEventListener("input", () => {
+  clearTimeout(explorerFilterTimer);
+  explorerFilterTimer = setTimeout(() => { state.explorer.limit = 500; renderExplorer(); }, 150);
+});
+$("#explorerFilters").addEventListener("reset", () => setTimeout(() => { state.explorer.limit = 500; renderExplorer(); }, 0));
+$("#explorerFilters").addEventListener("submit", (event) => event.preventDefault());
+$("#explorerMore").addEventListener("click", () => { state.explorer.limit += 1000; renderExplorer(); });
+$("#explorerExport").addEventListener("click", exportExplorerCsv);
+$("#explorerReload").addEventListener("click", () => loadExplorer(true));
 function resetComposeForm() {
   $("#composeForm").reset();
   // HTMLFormElement.reset() doesn't fire a change event, so the mode

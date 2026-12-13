@@ -373,3 +373,40 @@ body[data-role="viewer"] #patchScheduleForm { display: none; }
 .metrics strong.caution { color: #f7d488; }
 .docker-table tbody tr { transition: background-color .12s ease; }
 .docker-table tbody tr:hover { background: var(--raised); }
+
+/* Dashboard: active alerts + next 30 days */
+.dashboard-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.watch-list { list-style: none; margin: 0; padding: 4px 0 8px; max-height: 300px; overflow-y: auto; }
+.watch-list li { display: flex; gap: 12px; align-items: flex-start; padding: 11px 22px; border-bottom: 1px solid var(--border); font-size: .85rem; }
+.watch-list li:last-child { border-bottom: 0; }
+.watch-list li > .pill { flex: none; margin-top: 1px; min-width: 64px; text-align: center; }
+.watch-list li small { display: block; margin-top: 3px; color: var(--muted); font-size: .76rem; }
+.watch-list li.empty { display: block; color: var(--muted); }
+
+/* Explorer */
+.explorer-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 4px 22px 16px; align-items: end; }
+.explorer-filters > label { display: grid; gap: 6px; color: var(--soft); font-size: .8rem; }
+.explorer-filters > label.wide { grid-column: span 2; }
+.explorer-filters > label.check { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.explorer-filters > label.check input { width: auto; }
+.explorer-filters > label[hidden] { display: none; }
+.explorer-actions { display: flex; gap: 8px; flex-wrap: wrap; grid-column: 1 / -1; }
+.explorer-more { display: flex; justify-content: center; padding: 14px; }
+.explorer-more button[hidden] { display: none; }
+
+/* Resizable columns (drag a header's right edge) */
+table.resized { table-layout: fixed; }
+table.resized th, table.resized td { overflow: hidden; text-overflow: ellipsis; }
+th { position: relative; }
+th.resize-edge, body.column-resizing, body.column-resizing * { cursor: col-resize !important; }
+th.resize-edge::after, body.column-resizing th::after { content: ""; position: absolute; top: 25%; right: 0; bottom: 25%; width: 2px; background: var(--border); }
+body.column-resizing { user-select: none; }
+
+@media (max-width: 900px) {
+  .dashboard-split { grid-template-columns: 1fr; }
+  .explorer-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .explorer-filters { grid-template-columns: 1fr; }
+  .explorer-filters > label.wide { grid-column: auto; }
+}

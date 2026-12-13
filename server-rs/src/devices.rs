@@ -50,6 +50,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/agent/jobs/next", get(next_job))
         .route("/api/v1/agent/jobs/:id/result", post(complete_job))
         .route("/api/v1/admin/devices", get(list_devices))
+        .route("/api/v1/admin/explorer/:kind", get(fleet_explorer))
         .route(
             "/api/v1/admin/devices/:id",
             get(get_device).delete(delete_device),
@@ -1079,6 +1080,48 @@ async fn list_devices(State(state): State<Arc<AppState>>, _viewer: Viewer) -> Re
     .await?;
     let fleet = get_fleet_settings(&state).await?;
     Ok(Json(devices.iter().map(|d| device_view(d, &fleet, &state.hub, false)).collect()))
+}
+
+/// Every patch / vulnerability / installed package across the fleet as
+/// one flat list, each row tagged with its device_id, for the dashboard's
+/// Explorer page. Device attributes (name, IPs, kernel, tags) are joined
+/// client-side from the regular device list rather than repeated per row.
+async fn fleet_explorer(
+    State(state): State<Arc<AppState>>,
+    _viewer: Viewer,
+    Path(kind): Path<String>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let column = match kind.as_str() {
+        "patches" => "available_updates",
+        "software" => "installed_packages",
+        "vulnerabilities" => "inventory",
+        _ => return Err(ApiError::not_found("Unknown explorer view")),
+    };
+    let rows = sqlx::query(&format!("SELECT id, {column} AS data FROM devices ORDER BY hostname ASC"))
+        .fetch_all(&state.db)
+        .await?;
+    let mut result = Vec::new();
+    for row in rows {
+        let device_id: String = row.get("id");
+        let data: Value = row.get("data");
+        let items = if kind == "vulnerabilities" {
+            let security = data.get("_security").cloned().unwrap_or(json!({}));
+            let ports = security.get("listening_ports").and_then(Value::as_array).cloned().unwrap_or_default();
+            let raw = security.get("vulnerabilities").and_then(Value::as_array).cloned().unwrap_or_default();
+            annotate_exposure(&raw, &ports)
+        } else {
+            data.as_array().cloned().unwrap_or_default()
+        };
+        for item in items {
+            let mut item = match item {
+                Value::Object(map) => map,
+                _ => continue,
+            };
+            item.insert("device_id".to_string(), json!(device_id));
+            result.push(Value::Object(item));
+        }
+    }
+    Ok(Json(result))
 }
 
 async fn get_device(

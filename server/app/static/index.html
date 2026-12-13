@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/styles.css?v=0.35.1">
+    <link rel="stylesheet" href="/static/styles.css?v=0.36.0">
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
   </head>
   <body class="signed-out">
@@ -64,6 +64,7 @@
       <button class="app-tab active" data-page="dashboard">Dashboard</button>
       <button class="app-tab" data-page="patching">Patching</button>
       <button class="app-tab" data-page="docker" hidden>Docker</button>
+      <button class="app-tab" data-page="explorer">Explorer</button>
       <button class="app-tab" data-page="certificates">Certificates</button>
       <button class="app-tab" data-page="inventory">Inventory</button>
       <button class="app-tab" data-page="deploy">Deploy</button>
@@ -83,6 +84,23 @@
           <article><span>Average memory</span><strong id="averageMemory">—</strong></article>
           <article><span>Average disk</span><strong id="averageDisk">—</strong></article>
           <article><span>Health warnings</span><strong id="healthWarningCount">—</strong></article>
+        </section>
+
+        <section class="dashboard-split">
+          <section class="panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">ALERTS</p><h2><span class="panel-icon" aria-hidden="true">🚨</span>Active alerts</h2></div>
+              <span class="panel-note" id="activeAlertNote"></span>
+            </div>
+            <ul id="activeAlerts" class="watch-list"><li class="empty">Loading…</li></ul>
+          </section>
+          <section class="panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">COMING UP</p><h2><span class="panel-icon" aria-hidden="true">📅</span>Next 30 days</h2></div>
+              <span class="panel-note">Expired or expiring</span>
+            </div>
+            <ul id="upcomingItems" class="watch-list"><li class="empty">Nothing expiring in the next 30 days.</li></ul>
+          </section>
         </section>
 
         <section class="panel">
@@ -172,6 +190,48 @@
               <tbody id="dockerFleetNetworkTable"><tr><td colspan="7" class="empty">No networks reported yet.</td></tr></tbody>
             </table>
           </div>
+        </section>
+      </section>
+
+      <section class="page" data-page-panel="explorer">
+        <section class="metrics" id="explorerStats" aria-label="Explorer totals"></section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">FLEET EXPLORER</p><h2><span class="panel-icon" aria-hidden="true">🔎</span>Everything in one place</h2></div>
+            <div class="tabs" role="tablist" aria-label="Explorer view" id="explorerTabs">
+              <button type="button" class="tab active" data-explorer-view="patches" role="tab">Patches</button>
+              <button type="button" class="tab" data-explorer-view="vulnerabilities" role="tab">Vulnerabilities</button>
+              <button type="button" class="tab" data-explorer-view="software" role="tab">Software</button>
+              <button type="button" class="tab" data-explorer-view="devices" role="tab">Devices</button>
+            </div>
+          </div>
+          <form id="explorerFilters" class="explorer-filters" autocomplete="off">
+            <label class="wide">Search<input id="explorerSearch" type="search" placeholder="Package, CVE, version, title…"></label>
+            <label>Device<input id="explorerDevice" type="search" placeholder="Name or hostname"></label>
+            <label>IP address<input id="explorerIp" type="search" placeholder="IP, 192.168.1.0/24 or a-b range"></label>
+            <label>Kernel<input id="explorerKernel" type="search" placeholder="e.g. 6.8, 14.1-RELEASE"></label>
+            <label>OS<input id="explorerOs" type="search" placeholder="e.g. Debian, Windows, OPNsense"></label>
+            <label>Tag<select id="explorerTag"><option value="">Any tag</option></select></label>
+            <label>Status<select id="explorerOnline"><option value="">Online or offline</option><option value="online">Online only</option><option value="offline">Offline only</option></select></label>
+            <label data-explorer-only="vulnerabilities">Severity<select id="explorerSeverity"><option value="">Any severity</option><option value="CRITICAL">Critical</option><option value="HIGH">High or worse</option><option value="MEDIUM">Medium or worse</option><option value="LOW">Low or worse</option></select></label>
+            <label class="check" data-explorer-only="vulnerabilities"><input id="explorerExposed" type="checkbox"> Listening on the network only</label>
+            <label class="check" data-explorer-only="patches"><input id="explorerSecurity" type="checkbox"> Security updates only</label>
+            <label class="check" data-explorer-only="patches"><input id="explorerReboot" type="checkbox"> Needs reboot only</label>
+            <div class="explorer-actions">
+              <button type="reset" class="secondary">Clear filters</button>
+              <button type="button" class="secondary" id="explorerExport">Export CSV</button>
+              <button type="button" class="secondary" id="explorerReload">Reload</button>
+            </div>
+          </form>
+          <p class="panel-note" id="explorerSummary">Loading…</p>
+          <div class="table-wrap">
+            <table class="docker-table explorer-table">
+              <thead id="explorerHead"></thead>
+              <tbody id="explorerBody"></tbody>
+            </table>
+          </div>
+          <div class="explorer-more"><button type="button" class="secondary" id="explorerMore" hidden>Show more</button></div>
         </section>
       </section>
 
@@ -1035,6 +1095,6 @@ FLEETVIEW_PORT=8080</code></pre>
 
     <script src="/static/vendor/xterm/xterm.js" defer></script>
     <script src="/static/vendor/xterm/xterm-addon-fit.js" defer></script>
-    <script src="/static/app.js?v=0.35.1" defer></script>
+    <script src="/static/app.js?v=0.36.0" defer></script>
   </body>
 </html>

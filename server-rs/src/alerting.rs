@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::auth::Admin;
+use crate::auth::{Admin, Viewer};
 use crate::error::ApiError;
 use crate::models::Device;
 use crate::AppState;
@@ -40,6 +40,35 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/admin/notification-channels/:id/test", post(test_channel))
         .route("/api/v1/admin/alert-rules", get(list_rules).post(create_rule))
         .route("/api/v1/admin/alert-rules/:id", put(update_rule).delete(delete_rule))
+        .route("/api/v1/admin/alert-firings", get(list_firings))
+}
+
+/// Level-triggered alerts that are firing right now (one row per rule and
+/// device), for the dashboard's "Active alerts" panel. Viewer-readable:
+/// it exposes rule names and devices, nothing about channels or scripts.
+async fn list_firings(State(state): State<Arc<AppState>>, _viewer: Viewer) -> Result<Json<Vec<Value>>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT f.rule_id, r.name, r.kind, r.metric, r.threshold_value, f.device_id, f.first_fired_at \
+         FROM alert_firings f JOIN alert_rules r ON r.id = f.rule_id \
+         WHERE r.enabled = true ORDER BY f.first_fired_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.iter()
+            .map(|row| {
+                json!({
+                    "rule_id": row.get::<String, _>("rule_id"),
+                    "rule_name": row.get::<String, _>("name"),
+                    "kind": row.get::<String, _>("kind"),
+                    "metric": row.get::<Option<String>, _>("metric"),
+                    "threshold_value": row.get::<Option<f64>, _>("threshold_value"),
+                    "device_id": row.get::<String, _>("device_id"),
+                    "first_fired_at": row.get::<chrono::DateTime<Utc>, _>("first_fired_at"),
+                })
+            })
+            .collect(),
+    ))
 }
 
 // -- notification channels --

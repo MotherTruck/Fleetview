@@ -376,3 +376,74 @@ async fn container_update_default_policy_cannot_be_deleted() {
     let response = client.delete(server.url("/api/v1/admin/container-updates/policy/*")).header("X-CSRF-Token", &csrf).send().await.unwrap();
     assert_eq!(response.status(), 400);
 }
+
+#[tokio::test]
+async fn explorer_flattens_fleet_data_and_alert_rules_accept_new_kinds() {
+    let server = TestServer::start().await;
+    server
+        .seed_device_full(
+            "one",
+            "debian",
+            "linux",
+            "apt",
+            "0.35.0",
+            "unused",
+            json!([{"package": "openssl", "installed_version": "3.0.11", "available_version": "3.0.15", "security_update": true}]),
+            json!({
+                "_security": {"vulnerabilities": [{"vulnerability_id": "CVE-2024-6387", "package": "openssh-server", "severity": "CRITICAL"}]},
+                "tls_certificates": [{"subject": "old.lab", "not_after": "2020-01-01T00:00:00Z", "sources": ["tcp/443"]}]
+            }),
+            None,
+        )
+        .await;
+    server.seed_device_full("two", "win", "windows", "winget", "0.35.0", "unused", json!([]), json!({}), None).await;
+    let pool = server.pool().await;
+    sqlx::query("UPDATE devices SET installed_packages = $1 WHERE id = 'two'")
+        .bind(json!([{"name": "7zip", "version": "24.08"}, "not-an-object"]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (client, csrf) = setup_admin(&server).await;
+
+    let get = |path: &'static str| {
+        let client = client.clone();
+        let url = server.url(path);
+        async move { client.get(url).send().await.unwrap() }
+    };
+    let patches: Value = get("/api/v1/admin/explorer/patches").await.json().await.unwrap();
+    assert_eq!(patches, json!([{"package": "openssl", "installed_version": "3.0.11", "available_version": "3.0.15", "security_update": true, "device_id": "one"}]));
+    let vulns: Value = get("/api/v1/admin/explorer/vulnerabilities").await.json().await.unwrap();
+    assert_eq!(vulns.as_array().unwrap().len(), 1);
+    assert_eq!(vulns[0]["device_id"], "one");
+    assert_eq!(vulns[0]["vulnerability_id"], "CVE-2024-6387");
+    let software: Value = get("/api/v1/admin/explorer/software").await.json().await.unwrap();
+    assert_eq!(software, json!([{"name": "7zip", "version": "24.08", "device_id": "two"}]));
+    assert_eq!(get("/api/v1/admin/explorer/secrets").await.status(), 404);
+
+    for (body, status) in [
+        (json!({"name": "certs", "kind": "cert_expiring", "threshold_value": 30}), 201),
+        (json!({"name": "plex", "kind": "container_down", "metric": "plex"}), 201),
+        (json!({"name": "patch fail", "kind": "job_failed", "metric": "INSTALL_APPROVED_UPDATES"}), 201),
+        (json!({"name": "upgraded", "kind": "job_succeeded", "metric": "UPGRADE_AGENT"}), 201),
+        (json!({"name": "any success", "kind": "job_succeeded"}), 400),
+    ] {
+        let response = client
+            .post(server.url("/api/v1/admin/alert-rules"))
+            .header("X-CSRF-Token", &csrf)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{body}: {}", response.text().await.unwrap());
+    }
+
+    // Nothing has been evaluated yet in this test; a firing row inserted
+    // directly shows up joined with its rule.
+    let rule_id: String = sqlx::query_scalar("SELECT id FROM alert_rules WHERE name = 'certs'").fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO alert_firings (rule_id, device_id) VALUES ($1, 'one')").bind(&rule_id).execute(&pool).await.unwrap();
+    let firings: Value = get("/api/v1/admin/alert-firings").await.json().await.unwrap();
+    assert_eq!(firings.as_array().unwrap().len(), 1);
+    assert_eq!(firings[0]["rule_name"], "certs");
+    assert_eq!(firings[0]["kind"], "cert_expiring");
+    assert_eq!(firings[0]["device_id"], "one");
+}
