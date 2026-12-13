@@ -102,6 +102,24 @@ fn process_match_candidates(process: &str) -> HashSet<String> {
     candidates
 }
 
+/// Whether installing an available update resolves this finding: true,
+/// false, or null when the scanner doesn't say (FreeBSD pkg audit).
+/// debsecan marks findings that have a fixed package with status "fixed"
+/// (meaning "fix available", not "resolved"); Arch and Windows report the
+/// fixing version / KB directly.
+fn fix_available(finding: &Value) -> Value {
+    let status = finding.get("status").and_then(Value::as_str).unwrap_or("");
+    let fixed_version = finding.get("fixed_version").and_then(Value::as_str).unwrap_or("").trim();
+    if status == "fixed" || !fixed_version.is_empty() {
+        return json!(true);
+    }
+    let debian = finding.get("target").and_then(Value::as_str) == Some("Debian Security Tracker");
+    if status == "obsolete" || (debian && status == "vulnerable") {
+        return json!(false);
+    }
+    Value::Null
+}
+
 fn annotate_exposure(vulnerabilities: &[Value], listening_ports: &[Value]) -> Vec<Value> {
     let mut ports_by_candidate: HashMap<String, Vec<Value>> = HashMap::new();
     for port in listening_ports {
@@ -137,6 +155,7 @@ fn annotate_exposure(vulnerabilities: &[Value], listening_ports: &[Value]) -> Ve
                 }
             }
             let mut annotated = as_object(finding);
+            annotated.insert("fix_available".to_string(), fix_available(finding));
             if !matches.is_empty() {
                 annotated.insert("exposure".to_string(), json!("listening"));
                 let mut details: Vec<String> = matches
@@ -233,7 +252,11 @@ fn device_view(device: &Device, fleet: &FleetSettings, hub: &crate::live::LiveHu
         .map(|s| (s.to_string(), json!(0)))
         .collect();
     let mut exposed_count = 0;
+    let mut fixable_count = 0;
     for finding in &vulnerabilities {
+        if finding.get("fix_available") == Some(&json!(true)) {
+            fixable_count += 1;
+        }
         let severity = finding.get("severity").and_then(Value::as_str).unwrap_or("UNKNOWN").to_uppercase();
         let key = if severity_counts.contains_key(&severity) { severity } else { "UNKNOWN".to_string() };
         let current = severity_counts.get(&key).and_then(Value::as_i64).unwrap_or(0);
@@ -268,6 +291,7 @@ fn device_view(device: &Device, fleet: &FleetSettings, hub: &crate::live::LiveHu
         "vulnerability_count": vulnerabilities.len(),
         "vulnerability_severity_counts": severity_counts,
         "vulnerability_exposed_count": exposed_count,
+        "vulnerability_fixable_count": fixable_count,
         "last_vulnerability_scan_at": security.get("scanned_at"),
         "vulnerability_scanner": security.get("scanner"),
         "vulnerability_scanner_version": security.get("scanner_version"),
@@ -1836,4 +1860,22 @@ async fn create_job(
     .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(job_view(&job, false))))
+}
+
+#[cfg(test)]
+mod fix_available_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_fix_availability_per_scanner() {
+        let debian = |status: &str| json!({"status": status, "target": "Debian Security Tracker", "fixed_version": ""});
+        assert_eq!(fix_available(&debian("fixed")), json!(true));
+        assert_eq!(fix_available(&debian("vulnerable")), json!(false));
+        assert_eq!(fix_available(&debian("obsolete")), json!(false));
+        assert_eq!(fix_available(&json!({"status": "vulnerable", "fixed_version": "KB5048685"})), json!(true));
+        assert_eq!(fix_available(&json!({"status": "Vulnerable", "fixed_version": "1.2.3-1"})), json!(true));
+        assert_eq!(fix_available(&json!({"status": "vulnerable", "target": "FreeBSD VuXML"})), Value::Null);
+        let annotated = annotate_exposure(&[debian("fixed")], &[]);
+        assert_eq!(annotated[0]["fix_available"], json!(true));
+    }
 }

@@ -837,6 +837,21 @@ function exposurePill(item) {
   return `<span class="pill severity-high" title="Listening on ${escapeHtml(detail)}">Listening</span>`;
 }
 
+// "Fix available" / "No fix yet" in place of the scanner's raw status:
+// debsecan's "fixed" means a fixed package exists (not that the device is
+// fixed), which read as already-resolved on the dashboard.
+function fixPill(item) {
+  if (item.fix_available === true) return `<span class="pill severity-medium" title="Installing the available update resolves this">Fix available</span>`;
+  if (item.status === "obsolete") return '<span class="pill" title="The package is no longer in the distribution; remove or replace it">Obsolete package</span>';
+  if (item.fix_available === false) return '<span class="pill" title="No fixed package has been released yet; patching cannot resolve this">No fix yet</span>';
+  return `<span class="pill severity-unknown">${escapeHtml(item.status || "Unknown")}</span>`;
+}
+
+function vulnerabilityFixableSuffix(device) {
+  if (device.vulnerability_fixable_count === undefined || !device.vulnerability_count) return "";
+  return ` <small class="cert-names" title="Fixable by installing available updates">${device.vulnerability_fixable_count} fixable</small>`;
+}
+
 function flagLabel(value) {
   if (value === true) return '<span class="pill succeeded">Yes</span>';
   if (value === false) return '<span class="pill">No</span>';
@@ -1547,11 +1562,13 @@ function renderPatching() {
     result.critical += severities.CRITICAL || 0;
     result.high += severities.HIGH || 0;
     result.exposed += device.vulnerability_exposed_count || 0;
+    result.fixable += device.vulnerability_fixable_count || 0;
     return result;
-  }, { updates: 0, vulnerabilities: 0, critical: 0, high: 0, exposed: 0 });
+  }, { updates: 0, vulnerabilities: 0, critical: 0, high: 0, exposed: 0, fixable: 0 });
   $("#patchDeviceCount").textContent = state.devices.length;
   $("#updateCount").textContent = totals.updates;
   $("#vulnerabilityCount").textContent = totals.vulnerabilities;
+  $("#vulnerabilityFixableNote").textContent = `${totals.fixable} fixable by patching · ${totals.vulnerabilities - totals.fixable} no fix yet`;
   $("#criticalCount").textContent = totals.critical;
   $("#highCount").textContent = totals.high;
   $("#exposedCount").textContent = totals.exposed;
@@ -1566,7 +1583,7 @@ function renderPatching() {
         </div>
         <div class="posture-grid">
           <div><small>Needed patches</small><strong>${device.update_count || 0}</strong></div>
-          <div><small>Vulnerabilities</small><strong>${device.vulnerability_count || 0}</strong></div>
+          <div><small title="Total findings, and how many an available update fixes">Vulnerabilities</small><strong>${device.vulnerability_count || 0}${vulnerabilityFixableSuffix(device)}</strong></div>
           <div><small>Critical / High</small><strong>${severities.CRITICAL || 0} / ${severities.HIGH || 0}</strong></div>
           <div><small title="Vulnerable packages with a process actually listening on the network">Exposed</small><strong>${device.vulnerability_exposed_count || 0}</strong></div>
           <div><small>Last patched</small><strong>${relativeTime(device.last_patched_at)}</strong></div>
@@ -1578,6 +1595,7 @@ function renderPatching() {
           <button class="danger" data-action="update" data-device-id="${escapeHtml(device.id)}" ${device.update_count === 0 ? "disabled" : ""}>Deploy approved patches</button>
         </div>
         <p class="scan-note">Patch scan: ${relativeTime(device.last_scan_at)} · Vulnerability scan: ${relativeTime(device.last_vulnerability_scan_at)}</p>
+        ${device.last_patched_at && (!device.last_vulnerability_scan_at || Date.parse(device.last_vulnerability_scan_at) < Date.parse(device.last_patched_at)) ? '<p class="scan-note"><span class="pill severity-medium">Stale</span> Vulnerability list is older than the last patch -- run a vulnerability scan to refresh the counts.</p>' : ""}
       </article>`;
   }).join("") : '<div class="empty">No devices have enrolled.</div>';
   renderContainerUpdatesSummary();
@@ -2993,7 +3011,7 @@ function renderDeviceDetails() {
   $("#detailMetrics").innerHTML = `
     <div><small>Status</small><strong>${device.online ? "Online" : "Offline"}</strong></div>
     <div><small>Needed patches</small><strong>${device.update_count || 0}</strong></div>
-    <div><small>Vulnerabilities</small><strong>${device.vulnerability_count || 0}</strong></div>
+    <div><small title="Total findings, and how many an available update fixes">Vulnerabilities</small><strong>${device.vulnerability_count || 0}${vulnerabilityFixableSuffix(device)}</strong></div>
     <div><small>Critical / High</small><strong>${severities.CRITICAL || 0} / ${severities.HIGH || 0}</strong></div>
     <div><small>Installed packages</small><strong>${device.installed_package_count || 0}</strong></div>
     <div><small>Memory</small><strong>${formatBytes(inventory.memory_bytes)}</strong></div>`;
@@ -3117,11 +3135,11 @@ function renderDeviceDetails() {
       ? "New versions need fresh approval after a scan. Windows Update entries (identified by KB number) require approval of every pending one together; winget app updates can be approved individually."
       : "New versions need fresh approval after a scan. Debian checks the transaction for unapproved dependencies.";
   } else if (state.detailTab === "vulnerabilities") {
-    $("#detailTableHead").innerHTML = "<tr><th>Severity</th><th>ID</th><th>Package</th><th>Installed</th><th>Fixed version</th><th>Status</th><th>Exposure</th></tr>";
+    $("#detailTableHead").innerHTML = "<tr><th>Severity</th><th>ID</th><th>Package</th><th>Installed</th><th>Fixed version</th><th>Fix</th><th>Exposure</th></tr>";
     $("#detailTableBody").innerHTML = visible.length ? visible.map((item) => {
       const url = safeUrl(item.primary_url);
       const id = url === "#" ? escapeHtml(item.vulnerability_id) : `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.vulnerability_id)}</a>`;
-      return `<tr title="${escapeHtml(item.title || "")}"><td>${severityPill(item.severity, item)}</td><td>${id}</td><td class="package-name">${escapeHtml(item.package)}</td><td><code>${escapeHtml(item.installed_version)}</code></td><td><code>${escapeHtml(item.fixed_version || "Not available")}</code></td><td>${escapeHtml(item.status)}</td><td>${exposurePill(item)}</td></tr>`;
+      return `<tr title="${escapeHtml(item.title || "")}"><td>${severityPill(item.severity, item)}</td><td>${id}</td><td class="package-name">${escapeHtml(item.package)}</td><td><code>${escapeHtml(item.installed_version)}</code></td><td><code>${escapeHtml(item.fixed_version || "—")}</code></td><td>${fixPill(item)}</td><td>${exposurePill(item)}</td></tr>`;
     }).join("") : '<tr><td colspan="7" class="empty">No vulnerabilities match this view. Run a vulnerability scan if one has not completed yet.</td></tr>';
     $("#detailFootnote").textContent = `Scanner: ${device.vulnerability_scanner || "Not yet scanned"} ${device.vulnerability_scanner_version || ""} · Last scan: ${fullDate(device.last_vulnerability_scan_at)} · "Listening" means a process matching the vulnerable package name is bound to a network port on this device -- a heuristic name match, not a guarantee.`;
   } else {
@@ -3433,7 +3451,7 @@ const explorerColumns = {
   vulnerabilities: [
     ["Device", (r) => r.device.display_name || r.device.hostname], ["IP", (r) => deviceIps(r.device).join(" ")],
     ["Severity", (r) => SEVERITY_RANK[String(r.severity || "UNKNOWN").toUpperCase()] ?? 0], ["ID", (r) => r.vulnerability_id],
-    ["Package", (r) => r.package], ["Installed", (r) => r.installed_version], ["Fixed in", (r) => r.fixed_version || ""],
+    ["Package", (r) => r.package], ["Installed", (r) => r.installed_version], ["Fix", (r) => (r.fix_available === true ? 2 : r.fix_available === false ? 0 : 1)],
     ["Exposure", (r) => (r.exposure === "listening" ? 1 : 0)],
   ],
   software: [
@@ -3456,7 +3474,7 @@ function explorerRowHtml(view, r) {
     case "vulnerabilities": {
       const url = safeUrl(r.primary_url);
       const id = url === "#" ? escapeHtml(r.vulnerability_id) : `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.vulnerability_id)}</a>`;
-      return `<tr title="${escapeHtml(r.title || "")}"><td>${deviceLink(r.device_id, "vulnerabilities")}</td><td>${ipCell(device)}</td><td>${severityPill(r.severity, r)}</td><td>${id}</td><td class="package-name">${escapeHtml(r.package)}</td><td><code>${escapeHtml(r.installed_version || "—")}</code></td><td><code>${escapeHtml(r.fixed_version || "Not available")}</code></td><td>${exposurePill(r)}</td></tr>`;
+      return `<tr title="${escapeHtml(r.title || "")}"><td>${deviceLink(r.device_id, "vulnerabilities")}</td><td>${ipCell(device)}</td><td>${severityPill(r.severity, r)}</td><td>${id}</td><td class="package-name">${escapeHtml(r.package)}</td><td><code>${escapeHtml(r.installed_version || "—")}</code></td><td>${fixPill(r)}${r.fixed_version ? ` <code>${escapeHtml(r.fixed_version)}</code>` : ""}</td><td>${exposurePill(r)}</td></tr>`;
     }
     case "software":
       return `<tr><td>${deviceLink(r.device_id, "installed")}</td><td>${ipCell(device)}</td><td class="package-name">${escapeHtml(r.name)}</td><td><code>${escapeHtml(r.version || "—")}</code></td><td>${escapeHtml(r.architecture || device?.architecture || "—")}</td><td>${escapeHtml(r.source || device?.package_manager || "—")}</td></tr>`;
@@ -3490,6 +3508,7 @@ function explorerFilteredRows(view, devices) {
   if (!Array.isArray(rows)) return null;
   const minSeverity = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }[$("#explorerSeverity").value] || 0;
   const exposedOnly = $("#explorerExposed").checked;
+  const fixableFilter = $("#explorerFixable").value;
   const securityOnly = $("#explorerSecurity").checked;
   const rebootOnly = $("#explorerReboot").checked;
   const result = [];
@@ -3499,6 +3518,8 @@ function explorerFilteredRows(view, devices) {
     if (view === "vulnerabilities") {
       if (minSeverity && (SEVERITY_RANK[String(row.severity || "UNKNOWN").toUpperCase()] ?? 0) < minSeverity) continue;
       if (exposedOnly && row.exposure !== "listening") continue;
+      if (fixableFilter === "yes" && row.fix_available !== true) continue;
+      if (fixableFilter === "no" && row.fix_available === true) continue;
     }
     if (view === "patches") {
       if (securityOnly && !row.security_update) continue;
@@ -3538,7 +3559,7 @@ function renderExplorer() {
   $("#explorerStats").innerHTML = `
     <article><span>Devices matched</span><strong>${devices.size}</strong><small>of ${state.devices.length}</small></article>
     <article><span>Patches</span><strong>${fmt(counts.patches)}</strong><small>${securityPatches} security</small></article>
-    <article><span>Vulnerabilities</span><strong class="${critHigh ? "alert" : ""}">${fmt(counts.vulnerabilities)}</strong><small>${critHigh} critical/high</small></article>
+    <article><span>Vulnerabilities</span><strong class="${critHigh ? "alert" : ""}">${fmt(counts.vulnerabilities)}</strong><small>${critHigh} critical/high · ${vulns.filter((row) => row.fix_available === true).length} fixable</small></article>
     <article><span>Installed packages</span><strong>${fmt(counts.software)}</strong><small>across matched devices</small></article>`;
 
   const columns = explorerColumns[view];
@@ -3576,7 +3597,7 @@ function exportExplorerCsv() {
   };
   const exportValue = {
     patches: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.package, r.installed_version, r.available_version, r.security_update ? "yes" : "no", r.reboot_required ? "yes" : "no"],
-    vulnerabilities: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.severity, r.vulnerability_id, r.package, r.installed_version, r.fixed_version || "", r.exposure === "listening" ? "listening" : ""],
+    vulnerabilities: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.severity, r.vulnerability_id, r.package, r.installed_version, r.fix_available === true ? `fix available${r.fixed_version ? ` (${r.fixed_version})` : ""}` : r.fix_available === false ? "no fix yet" : "unknown", r.exposure === "listening" ? "listening" : ""],
     software: (r) => [deviceName(r.device_id), deviceIps(r.device).join(" "), r.name, r.version, r.architecture || "", r.source || ""],
     devices: (r) => [r.display_name || r.hostname, deviceIps(r).join(" "), `${r.os_name || r.platform} ${r.os_version || ""}`.trim(), r.inventory?.kernel || "", r.agent_version || "", r.online ? "online" : "offline", r.update_count, r.security_update_count, `${r.vulnerability_severity_counts?.CRITICAL || 0}/${r.vulnerability_severity_counts?.HIGH || 0}`, (r.tags || []).join(" ")],
   }[view];

@@ -27,7 +27,7 @@ import (
 // version is overridable at build time via -ldflags "-X main.version=...",
 // which the server's Docker image build uses so published agent binaries
 // self-report the exact version they were built as.
-var version = "0.36.0"
+var version = "0.37.0"
 
 const serviceName = "fleetview-agent"
 
@@ -266,6 +266,59 @@ func buildReport(ctx context.Context, api *client.Client, manager packages.Manag
 	return model.Report{Hostname: system.Hostname, Platform: runtime.GOOS, OSName: system.OSName, OSVersion: system.OSVersion, Architecture: system.Architecture, PackageManager: manager.Name(), AgentVersion: version, Inventory: system.Details, InstalledPackages: installed, AvailableUpdates: updates, ScannedAt: time.Now().UTC()}, nil
 }
 
+// scanVulnerabilities runs this platform's vulnerability scanner and
+// reports the full finding list (the server replaces the previous list).
+func scanVulnerabilities(ctx context.Context, api *client.Client, manager packages.Manager) (int, error) {
+	scanner, err := vulnerability.Detect(manager.Name())
+	if err != nil {
+		return 0, err
+	}
+	installed, err := manager.Installed(ctx)
+	if err != nil {
+		return 0, err
+	}
+	report, err := scanner.Scan(ctx, installed)
+	if err != nil {
+		return 0, err
+	}
+	report.ListeningPorts = vulnerability.ListeningPorts(ctx)
+	if err := api.ReportVulnerabilities(ctx, report); err != nil {
+		return 0, err
+	}
+	return len(report.Vulnerabilities), nil
+}
+
+// vulnerabilityRescanRunning keeps post-change rescans from piling up when
+// several patch/install jobs finish back to back.
+var vulnerabilityRescanRunning atomic.Bool
+
+// rescanVulnerabilitiesAfterChange refreshes the vulnerability list in the
+// background once packages have changed. Without it the list (and every
+// count on the dashboard) stayed as it was before patching until the next
+// scheduled scan. It runs after the job reports, so a slow scanner never
+// lengthens the patch job itself. Returns a note for the job output.
+func rescanVulnerabilitiesAfterChange(api *client.Client, manager packages.Manager, logger *log.Logger) string {
+	if _, err := vulnerability.Detect(manager.Name()); err != nil {
+		return ""
+	}
+	if !vulnerabilityRescanRunning.CompareAndSwap(false, true) {
+		return "\nA vulnerability rescan is already running; it will include these changes."
+	}
+	go func() {
+		defer vulnerabilityRescanRunning.Store(false)
+		// Give the job-completion report a moment to go out first.
+		time.Sleep(5 * time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if findings, err := scanVulnerabilities(ctx, api, manager); err != nil {
+			logger.Printf("post-change vulnerability rescan failed: %v", err)
+		} else {
+			logger.Printf("post-change vulnerability rescan reported %d findings", findings)
+		}
+	}()
+	return "\nVulnerability rescan started; the dashboard's vulnerability counts update when it finishes."
+}
+
 func scanAndReport(ctx context.Context, api *client.Client, manager packages.Manager, dockerInventoryEnabled bool) error {
 	report, err := buildReport(ctx, api, manager, dockerInventoryEnabled)
 	if err != nil {
@@ -438,22 +491,10 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			}
 		}
 	case "SCAN_VULNERABILITIES":
-		var report model.VulnerabilityReport
-		var scanner vulnerability.Scanner
-		scanner, err = vulnerability.Detect(manager.Name())
+		var findings int
+		findings, err = scanVulnerabilities(ctx, api, manager)
 		if err == nil {
-			var installed []model.Package
-			installed, err = manager.Installed(ctx)
-			if err == nil {
-				report, err = scanner.Scan(ctx, installed)
-			}
-		}
-		if err == nil {
-			report.ListeningPorts = vulnerability.ListeningPorts(ctx)
-			err = api.ReportVulnerabilities(ctx, report)
-		}
-		if err == nil {
-			result.Output = fmt.Sprintf("Vulnerability scan completed: %d findings", len(report.Vulnerabilities))
+			result.Output = fmt.Sprintf("Vulnerability scan completed: %d findings", findings)
 		}
 	case "INSTALL_UPDATES":
 		confirmed, _ := job.Options["confirmed"].(bool)
@@ -470,6 +511,7 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-update scan failed: %v", scanErr)
 			}
+			result.Output += rescanVulnerabilitiesAfterChange(api, manager, logger)
 		}
 	case "INSTALL_APPROVED_UPDATES":
 		items, ok := job.Options["updates"].([]interface{})
@@ -502,6 +544,7 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-update scan failed: %v", scanErr)
 			}
+			result.Output += rescanVulnerabilitiesAfterChange(api, manager, logger)
 		}
 	case "INSTALL_CUSTOM_PACKAGE":
 		output, code, installErr := runCustomInstall(ctx, api, job.ID)
@@ -511,6 +554,7 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-install scan failed: %v", scanErr)
 			}
+			result.Output += rescanVulnerabilitiesAfterChange(api, manager, logger)
 		}
 	case "UNINSTALL_PACKAGE":
 		if confirmed, _ := job.Options["confirmed"].(bool); !confirmed {
@@ -525,6 +569,7 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-uninstall scan failed: %v", scanErr)
 			}
+			result.Output += rescanVulnerabilitiesAfterChange(api, manager, logger)
 		}
 	case "RUN_COMMAND":
 		if confirmed, _ := job.Options["confirmed"].(bool); !confirmed {
@@ -589,6 +634,7 @@ func handleNextJob(ctx context.Context, api *client.Client, manager packages.Man
 			if scanErr := scanAndReport(ctx, api, manager, dockerInventoryEnabled); scanErr != nil {
 				logger.Printf("post-install scan failed: %v", scanErr)
 			}
+			result.Output += rescanVulnerabilitiesAfterChange(api, manager, logger)
 		}
 	case "MIGRATE_SERVER":
 		newURL, _ := job.Options["server_url"].(string)

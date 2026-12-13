@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32">
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-    <link rel="stylesheet" href="/static/styles.css?v=0.36.1">
+    <link rel="stylesheet" href="/static/styles.css?v=0.37.0">
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
   </head>
   <body class="signed-out">
@@ -116,7 +116,7 @@
         <section class="metrics six" aria-label="Patch and vulnerability totals">
           <article><span>Devices</span><strong id="patchDeviceCount">—</strong></article>
           <article><span>Needed patches</span><strong id="updateCount">—</strong></article>
-          <article><span>Vulnerabilities</span><strong id="vulnerabilityCount">—</strong></article>
+          <article><span>Vulnerabilities</span><strong id="vulnerabilityCount">—</strong><small id="vulnerabilityFixableNote">Fix available / no fix yet</small></article>
           <article><span>Critical</span><strong id="criticalCount">—</strong></article>
           <article><span>High</span><strong id="highCount">—</strong></article>
           <article><span>Exposed</span><strong id="exposedCount">—</strong><small>Listening on the network</small></article>
@@ -215,6 +215,7 @@
             <label>Tag<select id="explorerTag"><option value="">Any tag</option></select></label>
             <label>Status<select id="explorerOnline"><option value="">Online or offline</option><option value="online">Online only</option><option value="offline">Offline only</option></select></label>
             <label data-explorer-only="vulnerabilities">Severity<select id="explorerSeverity"><option value="">Any severity</option><option value="CRITICAL">Critical</option><option value="HIGH">High or worse</option><option value="MEDIUM">Medium or worse</option><option value="LOW">Low or worse</option></select></label>
+            <label data-explorer-only="vulnerabilities">Fix<select id="explorerFixable"><option value="">Fixable or not</option><option value="yes">Fix available (patch it)</option><option value="no">No fix yet</option></select></label>
             <label class="check" data-explorer-only="vulnerabilities"><input id="explorerExposed" type="checkbox"> Listening on the network only</label>
             <label class="check" data-explorer-only="patches"><input id="explorerSecurity" type="checkbox"> Security updates only</label>
             <label class="check" data-explorer-only="patches"><input id="explorerReboot" type="checkbox"> Needs reboot only</label>
@@ -1112,6 +1113,6 @@ FLEETVIEW_PORT=8080</code></pre>
 
     <script src="/static/vendor/xterm/xterm.js" defer></script>
     <script src="/static/vendor/xterm/xterm-addon-fit.js" defer></script>
-    <script src="/static/app.js?v=0.36.1" defer></script>
+    <script src="/static/app.js?v=0.37.0" defer></script>
   </body>
 </html>
